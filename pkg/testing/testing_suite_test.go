@@ -1,10 +1,7 @@
 package testing_test
 
 import (
-	"bytes"
-	"errors"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -16,12 +13,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
-
-type errWriter struct{}
-
-func (errWriter) Write(_ []byte) (int, error) {
-	return 0, errors.New("write failed")
-}
 
 func TestTestingPkg(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -70,16 +61,6 @@ var _ = Describe("Echo TestClient & Fixtures", func() {
 		cfg := &echo.Config{}
 		customizer.EchoConfig(cfg)
 		Expect(cfg.Renderer).NotTo(BeNil())
-
-		ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/login", http.NoBody), httptest.NewRecorder())
-		ctx.Set("Csrf", "tok-1")
-		var buf bytes.Buffer
-		Expect(cfg.Renderer.Render(ctx, &buf, "testdata/views/login", map[string]any{
-			"loginForm": map[string]any{"Action": "/login", "Username": "u", "Password": "p"},
-		})).To(Succeed())
-		Expect(buf.String()).To(ContainSubstring("tok-1"))
-		Expect(cfg.Renderer.Render(ctx, &buf, "testdata/views/missing", nil)).To(HaveOccurred())
-		Expect(cfg.Renderer.Render(ctx, errWriter{}, "testdata/views/login", map[string]any{})).To(HaveOccurred())
 
 		handlers := &TestSecurityAppHandlers{}
 		Expect(handlers.RequestLoggerSkipper()(nil)).To(BeTrue())

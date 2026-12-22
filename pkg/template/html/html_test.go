@@ -1,0 +1,282 @@
+package html_test
+
+import (
+	"bytes"
+	"embed"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/labstack/echo/v5"
+
+	. "github.com/BeamFoundry/rays-echo/pkg/template/html"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+//go:embed views
+var embeddedViews embed.FS
+
+const (
+	admin         = "admin"
+	complexExpect = `<!DOCTYPE html><html><head><title>Main</title></head><body><h2>Header</h2><h1>Hello, World!</h1><h2>Footer</h2></body></html>`
+)
+
+func trim(str string) string {
+	trimmed := strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(str, " "))
+	trimmed = strings.ReplaceAll(trimmed, " <", "<")
+	trimmed = strings.ReplaceAll(trimmed, "> ", ">")
+	return trimmed
+}
+
+var _ = Describe("HTML Template", func() {
+	It("renders partials, single templates, and respects idempotent Load", func() {
+		engine := New("./views", ".html").Verbose(true)
+		engine.AddFunc("isAdmin", func(user string) bool {
+			return user == admin
+		})
+		Expect(engine.Load()).NotTo(HaveOccurred())
+		// Second Load call hits already-loaded fast path.
+		Expect(engine.Load()).NotTo(HaveOccurred())
+
+		var buf bytes.Buffer
+		err := engine.RenderWithLayouts(nil, &buf, "index", map[string]any{
+			"Title": "Hello, World!",
+		}, "partials/header", "partials/footer")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trim(buf.String())).To(Equal(`<h2>Header</h2><h1>Hello, World!</h1><h2>Footer</h2>`))
+
+		buf.Reset()
+		err = engine.Render(nil, &buf, "errors/404", map[string]any{
+			"Error": "404 Not Found!",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trim(buf.String())).To(Equal(`<h1>404 Not Found!</h1>`))
+	})
+
+	It("supports AddFunc, AddFuncMap, and FuncMap", func() {
+		dir := GinkgoT().TempDir()
+		err := os.WriteFile(filepath.Join(dir, "func_map.html"), []byte(`<h2>{{lower .Var1}}</h2><p>{{upper .Var2}}</p>`), 0o600)
+		Expect(err).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html")
+		engine.AddFunc("isAdmin", func(user string) bool {
+			return user == admin
+		})
+		engine.AddFuncMap(map[string]any{
+			"lower": strings.ToLower,
+			"upper": strings.ToUpper,
+		})
+		Expect(engine.Load()).NotTo(HaveOccurred())
+
+		var buf bytes.Buffer
+		err = engine.Render(nil, &buf, "func_map", map[string]any{
+			"Var1": "LOwEr",
+			"Var2": "upPEr",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trim(buf.String())).To(Equal(`<h2>lower</h2><p>UPPER</p>`))
+
+		fm := engine.FuncMap()
+		Expect(fm).To(HaveKey("isAdmin"))
+		Expect(fm).To(HaveKey("lower"))
+		Expect(fm).To(HaveKey("upper"))
+	})
+
+	It("renders default layouts, empty layout terminator, cached multi-render, and nested layouts", func() {
+		engine := New("./views", ".html").SetDefaultLayouts("layouts/main", "partials/header", "partials/footer")
+		engine.AddFunc("isAdmin", func(user string) bool {
+			return user == admin
+		})
+
+		// First Render triggers automatic Load, second Render hits templateMap cache.
+		for range 2 {
+			var buf bytes.Buffer
+			err := engine.Render(nil, &buf, "index", map[string]any{
+				"Title":    "Hello, World!",
+				"Template": "layouts/main",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(trim(buf.String())).To(Equal(complexExpect))
+		}
+
+		// Empty layout name terminates layout list.
+		var buf bytes.Buffer
+		err := engine.RenderWithLayouts(nil, &buf, "index", map[string]any{
+			"Title": "Hello, World!",
+		}, "partials/header", "partials/footer", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trim(buf.String())).To(Equal(`<h2>Header</h2><h1>Hello, World!</h1><h2>Footer</h2>`))
+
+		// Multi-level nested layouts.
+		buf.Reset()
+		err = engine.RenderWithLayouts(nil, &buf, "index", map[string]any{
+			"Title":    "Hello, World!",
+			"Template": "layouts/nested/main",
+		}, "layouts/nested/main", "layouts/nested/base", "partials/header", "partials/footer")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trim(buf.String())).To(Equal(complexExpect))
+	})
+
+	It("renders from embed.FS via NewFS and supports custom Delims", func() {
+		sub, err := fs.Sub(embeddedViews, "views")
+		Expect(err).NotTo(HaveOccurred())
+
+		engine := NewFS(sub, ".html")
+		engine.AddFunc("isAdmin", func(user string) bool {
+			return user == admin
+		})
+		Expect(engine.Load()).NotTo(HaveOccurred())
+
+		var buf bytes.Buffer
+		err = engine.RenderWithLayouts(nil, &buf, "index", map[string]any{
+			"Title":    "Hello, World!",
+			"Template": "layouts/main",
+		}, "layouts/main", "partials/header", "partials/footer")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trim(buf.String())).To(Equal(complexExpect))
+
+		// Custom delimiters.
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "custom.html"), []byte(`<span>[[.Name]]</span>`), 0o600)).NotTo(HaveOccurred())
+		customEngine := New(dir, ".html").Delims("[[", "]]")
+		buf.Reset()
+		Expect(customEngine.Render(nil, &buf, "custom", map[string]any{"Name": "Echo"})).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal(`<span>Echo</span>`))
+	})
+
+	It("supports hot Reload without caching stale output", func() {
+		dir := GinkgoT().TempDir()
+		tplPath := filepath.Join(dir, "reload.html")
+		Expect(os.WriteFile(tplPath, []byte("before reload"), 0o600)).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html").Reload(true)
+		var buf bytes.Buffer
+		Expect(engine.Render(nil, &buf, "reload", nil)).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("before reload"))
+
+		Expect(os.WriteFile(tplPath, []byte("after reload"), 0o600)).NotTo(HaveOccurred())
+		buf.Reset()
+		Expect(engine.Render(nil, &buf, "reload", nil)).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("after reload"))
+	})
+
+	It("propagates configured Echo context keys without mutating caller maps", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "ctx.html"), []byte(`{{.Csrf}}|{{.Title}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "struct.html"), []byte(`{{.Title}}`), 0o600)).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html").SetContextKeys("Csrf", "Missing")
+		e := echo.New()
+		e.Renderer = engine
+
+		// Context with no matching keys returns data unchanged.
+		req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		var buf bytes.Buffer
+		Expect(engine.Render(c, &buf, "ctx", map[string]any{"Title": "NoKey"})).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("|NoKey"))
+
+		// Context with Csrf populated.
+		c.Set("Csrf", "tok-123")
+
+		// nil data -> creates map with extras.
+		buf.Reset()
+		Expect(engine.Render(c, &buf, "ctx", nil)).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("tok-123|"))
+
+		// typed nil map[string]any -> returns extras without panicking.
+		var typedNilMap map[string]any
+		buf.Reset()
+		Expect(engine.Render(c, &buf, "ctx", typedNilMap)).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("tok-123|"))
+
+		// map[string]any -> clones and fills missing keys without mutating caller.
+		callerMap := map[string]any{"Title": "Hello"}
+		buf.Reset()
+		Expect(engine.Render(c, &buf, "ctx", callerMap)).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("tok-123|Hello"))
+		Expect(callerMap).NotTo(HaveKey("Csrf"))
+
+		// map[string]any with existing key is preserved.
+		buf.Reset()
+		Expect(engine.Render(c, &buf, "ctx", map[string]any{"Title": "Keep", "Csrf": "explicit"})).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("explicit|Keep"))
+
+		// Struct data -> passed through unchanged.
+		buf.Reset()
+		Expect(engine.Render(c, &buf, "struct", struct{ Title string }{Title: "StructTitle"})).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("StructTitle"))
+	})
+
+	It("returns errors for invalid directories, missing templates, missing layouts, and invalid syntax", func() {
+		badDir := New("./does-not-exist", ".html")
+		var buf bytes.Buffer
+		Expect(badDir.Render(nil, &buf, "index", nil)).To(HaveOccurred())
+
+		engine := New("./views", ".html")
+		engine.AddFunc("isAdmin", func(user string) bool { return user == admin })
+		Expect(engine.Render(nil, &buf, "missing", nil)).To(MatchError(ContainSubstring("does not exist")))
+		Expect(engine.RenderWithLayouts(nil, &buf, "simple", nil, "layouts/missing")).To(MatchError(ContainSubstring("does not exist")))
+
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "broken.html"), []byte(`{{if .X`), 0o600)).NotTo(HaveOccurred())
+		broken := New(dir, ".html")
+		Expect(broken.Load()).To(HaveOccurred())
+	})
+
+	It("preserves layout order and avoids separator collisions in template cache keys", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "page.html"), []byte(`{{template "slot" .}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "layout_a.html"), []byte(`{{define "slot"}}A{{end}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "layout_b.html"), []byte(`{{define "slot"}}B{{end}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "a_b.html"), []byte(`combined`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "a.html"), []byte(`{{template "b" .}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "b.html"), []byte(`from-b`), 0o600)).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html")
+
+		// Layout order [a, b] vs [b, a] must produce distinct cached templates (later define wins).
+		var bufAB, bufBA bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufAB, "page", nil, "layout_a", "layout_b")).NotTo(HaveOccurred())
+		Expect(bufAB.String()).To(Equal("B"))
+
+		Expect(engine.RenderWithLayouts(nil, &bufBA, "page", nil, "layout_b", "layout_a")).NotTo(HaveOccurred())
+		Expect(bufBA.String()).To(Equal("A"))
+
+		// "a_b" without layouts must not collide with "a" + layout "b".
+		var bufCombined, bufSplit bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufCombined, "a_b", nil)).NotTo(HaveOccurred())
+		Expect(bufCombined.String()).To(Equal("combined"))
+
+		Expect(engine.RenderWithLayouts(nil, &bufSplit, "a", nil, "b")).NotTo(HaveOccurred())
+		Expect(bufSplit.String()).To(Equal("from-b"))
+	})
+
+	It("supports concurrent rendering safely under the race detector", func() {
+		engine := New("./views", ".html").SetDefaultLayouts("layouts/main", "partials/header", "partials/footer")
+		engine.AddFunc("isAdmin", func(user string) bool { return user == admin })
+		Expect(engine.Load()).NotTo(HaveOccurred())
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				defer GinkgoRecover()
+				var buf bytes.Buffer
+				err := engine.Render(nil, &buf, "index", map[string]any{
+					"Title":    "Hello, World!",
+					"Template": "layouts/main",
+				})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(trim(buf.String())).To(Equal(complexExpect))
+			})
+		}
+		wg.Wait()
+	})
+})

@@ -1,0 +1,358 @@
+// Package html provides an idiomatic Go html/template [echo.Renderer] supporting
+// standard Go {{block}}/{{define}}/{{template}} layouts, multi-level nested layouts,
+// partials, dynamic include/toHTML helpers, hot reloading, and Echo context key propagation.
+package html
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/labstack/echo/v5"
+
+	. "github.com/BeamFoundry/rays/pkg/lang"
+)
+
+// TemplateConfig is an optional interface a [core.Component] may implement to customize
+// an auto-configured HTML template [*Engine].
+//
+// NOTE: Supports the [core.EchoServer] annotation to target a server other than "primary".
+type TemplateConfig interface {
+	TemplateConfig(engine *Engine)
+}
+
+type templateKey struct {
+	key string
+}
+
+func (this templateKey) New(name string, layouts []string) templateKey {
+	parts := make([]string, 0, 1+len(layouts))
+	parts = append(parts, strconv.Itoa(len(name))+":"+name)
+	for _, l := range layouts {
+		parts = append(parts, strconv.Itoa(len(l))+":"+l)
+	}
+	this.key = strings.Join(parts, "|")
+	return this
+}
+
+// Engine renders Go html/template views for Echo v5, implementing [echo.Renderer].
+//
+// Engine supports standard Go {{block}}/{{define}}/{{template}} layouts, nested layouts,
+// partials, built-in `include` and `toHTML` functions, custom delimiters, hot reloading,
+// and automatic propagation of configured [*echo.Context] keys into template map data.
+type Engine struct {
+	fsys           fs.FS
+	funcMap        template.FuncMap
+	templates      *template.Template
+	templateMap    map[templateKey]*template.Template
+	directory      string
+	extension      string
+	left           string
+	right          string
+	defaultLayouts []string
+	contextKeys    []string
+	mu             sync.RWMutex
+	reload         bool
+	verbose        bool
+	loaded         bool
+}
+
+// New creates a new HTML template [*Engine] that loads templates from a local directory
+// matching the given file extension (for example, ".html").
+func New(directory, extension string) *Engine {
+	return newEngine(directory, extension, nil)
+}
+
+// NewFS creates a new HTML template [*Engine] that loads templates from an [fs.FS]
+// (such as an [embed.FS] or [os.DirFS]) matching the given file extension.
+func NewFS(fsys fs.FS, extension string) *Engine {
+	return newEngine(".", extension, fsys)
+}
+
+func newEngine(directory, extension string, fsys fs.FS) *Engine {
+	engine := &Engine{
+		directory:   directory,
+		fsys:        fsys,
+		extension:   extension,
+		left:        "{{",
+		right:       "}}",
+		funcMap:     make(template.FuncMap),
+		templateMap: map[templateKey]*template.Template{},
+	}
+	placeholder := func() string { return "" }
+	_ = placeholder()
+	engine.funcMap["include"] = placeholder
+	engine.funcMap["toHTML"] = placeholder
+	return engine
+}
+
+// Delims sets the template action delimiters and returns the receiver for chaining.
+func (e *Engine) Delims(left, right string) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.left = left
+	e.right = right
+	return e
+}
+
+// Reload enables or disables reloading templates from disk/FS on every render.
+func (e *Engine) Reload(enabled bool) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reload = enabled
+	return e
+}
+
+// Verbose enables or disables debug logging of parsed templates.
+func (e *Engine) Verbose(enabled bool) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.verbose = enabled
+	return e
+}
+
+// AddFunc registers a single template function by name.
+func (e *Engine) AddFunc(name string, fn any) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.funcMap[name] = fn
+	return e
+}
+
+// AddFuncMap merges all functions from fm into the engine's template function map.
+func (e *Engine) AddFuncMap(fm map[string]any) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	maps.Copy(e.funcMap, fm)
+	return e
+}
+
+// FuncMap returns a shallow copy of the engine's registered template functions.
+func (e *Engine) FuncMap() map[string]any {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return maps.Clone(e.funcMap)
+}
+
+// SetDefaultLayouts configures the default layout and partial template names applied
+// when [Engine.Render] is called via Echo's [echo.Context.Render].
+func (e *Engine) SetDefaultLayouts(layouts ...string) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.defaultLayouts = append([]string(nil), layouts...)
+	return e
+}
+
+// SetContextKeys configures [*echo.Context] keys (such as "Csrf") whose non-nil values
+// are automatically copied into template map data when not already present.
+func (e *Engine) SetContextKeys(keys ...string) *Engine {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.contextKeys = append([]string(nil), keys...)
+	return e
+}
+
+func (e *Engine) sourceFS() fs.FS {
+	if e.fsys != nil {
+		return e.fsys
+	}
+	return os.DirFS(e.directory)
+}
+
+func (e *Engine) parseTemplate(templates *template.Template, render string) error {
+	fsys := e.sourceFS()
+	walkFn := func(filePath string, d fs.DirEntry, walkErr error) error {
+		return Try(func() {
+			RaiseErr(walkErr)
+
+			if d.IsDir() {
+				return
+			}
+
+			if len(e.extension) >= len(filePath) || !strings.HasSuffix(filePath, e.extension) {
+				return
+			}
+
+			name := strings.TrimSuffix(path.Clean(filePath), e.extension)
+
+			if render != "" && render != name {
+				return
+			}
+
+			buf := RaiseVal(fs.ReadFile(fsys, filePath))
+			RaiseVal(templates.New(name).Parse(string(buf)))
+
+			var logErr Error = NewError("Debug", "views: parsed template: "+name)
+			if !e.verbose {
+				logErr = &NilError{}
+			}
+			logErr.Log(slog.LevelInfo)
+		})
+	}
+
+	return Try(func() {
+		RaiseErr(fs.WalkDir(fsys, ".", walkFn))
+	})
+}
+
+// Load parses all templates matching the configured extension into the engine.
+// When Reload is false, subsequent calls after a successful Load are no-ops.
+func (e *Engine) Load() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.loadLocked()
+}
+
+func (e *Engine) loadLocked() error {
+	if e.loaded && !e.reload {
+		return nil
+	}
+
+	return Try(func() {
+		templates := template.New(e.directory)
+		templates.Delims(e.left, e.right)
+		templates.Funcs(e.funcMap)
+		RaiseErr(e.parseTemplate(templates, ""))
+		e.templates = templates
+		e.templateMap = map[templateKey]*template.Template{}
+		e.loaded = true
+	})
+}
+
+func (e *Engine) getTemplates(name string, layouts []string) (*template.Template, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	index := templateKey{}.New(name, layouts)
+	if !e.reload {
+		if t, ok := e.templateMap[index]; ok {
+			return t, nil
+		}
+	}
+
+	templates := template.New(e.directory)
+	templates.Delims(e.left, e.right)
+	templates.Funcs(e.funcMap)
+	templates.Funcs(template.FuncMap{
+		"include": func(tplName string, data any) (template.HTML, error) {
+			var tmpl template.HTML
+			return tmpl, Try(func() {
+				buf := bytes.NewBuffer(nil)
+				RaiseErr(templates.ExecuteTemplate(buf, tplName, data))
+				//nolint:gosec // Server-side rendered template output
+				tmpl = template.HTML(buf.String())
+			})
+		},
+		"toHTML": func(s string) template.HTML {
+			//nolint:gosec // Server-side rendered template output
+			return template.HTML(s)
+		},
+	})
+
+	return templates, Try(func() {
+		for _, l := range layouts {
+			RaiseErr(e.parseTemplate(templates, l))
+		}
+		RaiseErr(e.parseTemplate(templates, name))
+		e.templateMap[index] = templates
+	})
+}
+
+func (e *Engine) mergeContextData(c *echo.Context, data any) any {
+	e.mu.RLock()
+	keys := e.contextKeys
+	e.mu.RUnlock()
+
+	if c == nil || len(keys) == 0 {
+		return data
+	}
+
+	var extras map[string]any
+	for _, k := range keys {
+		if val := c.Get(k); val != nil {
+			if extras == nil {
+				extras = make(map[string]any, len(keys))
+			}
+			extras[k] = val
+		}
+	}
+	if len(extras) == 0 {
+		return data
+	}
+
+	switch typed := data.(type) {
+	case nil:
+		return extras
+	case map[string]any:
+		if typed == nil {
+			return extras
+		}
+		cloned := maps.Clone(typed)
+		for k, v := range extras {
+			if _, exists := cloned[k]; !exists {
+				cloned[k] = v
+			}
+		}
+		return cloned
+	default:
+		return data
+	}
+}
+
+// Render renders the named template using the engine's configured default layouts,
+// satisfying Echo v5's [echo.Renderer] interface.
+func (e *Engine) Render(c *echo.Context, w io.Writer, name string, data any) error {
+	e.mu.RLock()
+	layouts := append([]string(nil), e.defaultLayouts...)
+	e.mu.RUnlock()
+	return e.RenderWithLayouts(c, w, name, data, layouts...)
+}
+
+// RenderWithLayouts renders the named template together with explicit layout and partial
+// template names. Empty strings terminate the layout list.
+func (e *Engine) RenderWithLayouts(c *echo.Context, w io.Writer, name string, data any, layout ...string) error {
+	return Try(func() {
+		e.mu.Lock()
+		if !e.loaded || e.reload {
+			err := e.loadLocked()
+			e.mu.Unlock()
+			RaiseErr(err)
+		} else {
+			e.mu.Unlock()
+		}
+
+		e.mu.RLock()
+		tmpl := e.templates.Lookup(name)
+		e.mu.RUnlock()
+		if tmpl == nil {
+			RaiseErr(fmt.Errorf("render: template %s does not exist", name))
+		}
+
+		layouts := make([]string, 0, len(layout))
+		for _, layName := range layout {
+			if layName == "" {
+				break
+			}
+			e.mu.RLock()
+			lay := e.templates.Lookup(layName)
+			e.mu.RUnlock()
+			if lay == nil {
+				RaiseErr(fmt.Errorf("render: layout %s does not exist", layName))
+			}
+			layouts = append(layouts, layName)
+		}
+
+		templates := RaiseVal(e.getTemplates(name, layouts))
+		binding := e.mergeContextData(c, data)
+		RaiseErr(templates.Lookup(name).Execute(w, binding))
+	})
+}

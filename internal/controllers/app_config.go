@@ -6,9 +6,11 @@ import (
 	"github.com/labstack/echo/v5"
 
 	. "github.com/BeamFoundry/rays-echo/pkg/core"
+	"github.com/BeamFoundry/rays-echo/pkg/template/html"
 	"github.com/BeamFoundry/rays-web-security/pkg/certs"
 	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/lang"
+	. "github.com/BeamFoundry/rays/pkg/web"
 )
 
 const errorHandlerContextKey = "_rays_echo_error_handler"
@@ -47,11 +49,24 @@ func (this EchoStartConfiguration) Config() echo.StartConfig {
 	}
 }
 
+// EchoTemplateConfiguration binds `rays.echo.servers.<name>.template` YAML properties.
+type EchoTemplateConfiguration struct {
+	directory   string
+	extension   string
+	leftDelim   string
+	rightDelim  string
+	layouts     []string
+	contextKeys []string
+	enabled     bool
+	reload      bool
+}
+
 // EchoServerConfiguration groups per-server YAML properties under `rays.echo.servers.<name>`.
 type EchoServerConfiguration struct {
-	address string
-	start   EchoStartConfiguration
-	config  EchoAppConfiguration
+	address  string
+	start    EchoStartConfiguration
+	template EchoTemplateConfiguration
+	config   EchoAppConfiguration
 }
 
 // EchoServersConfigurationProperties binds the `rays.echo` configuration section.
@@ -85,8 +100,13 @@ func (this *EchoServersConfigurationProperties) StartConfig(name string) echo.St
 	return cfg
 }
 
+// Template returns the template YAML configuration for server name.
+func (this *EchoServersConfigurationProperties) Template(name string) EchoTemplateConfiguration {
+	return this.servers[name].template
+}
+
 // EchoAppServerConfig resolves server configurations, customizers, validators, renderers,
-// TLS providers, and controller-scoped error handler dispatch.
+// template engines, TLS providers, and controller-scoped error handler dispatch.
 type EchoAppServerConfig struct {
 	Component
 	config           *EchoServersConfigurationProperties `@:"Inject"`
@@ -94,6 +114,9 @@ type EchoAppServerConfig struct {
 	startCustomizer  map[string][]EchoStartConfig        `@:"Inject{GroupBy=EchoServer,Default=primary}"`
 	validators       map[string][]echo.Validator         `@:"Inject{GroupBy=EchoServer,Default=primary}"`
 	renderers        map[string][]echo.Renderer          `@:"Inject{GroupBy=EchoServer,Default=primary}"`
+	templateFS       map[string][]EchoTemplateFS         `@:"Inject{GroupBy=EchoServer,Default=primary}"`
+	templateConfigs  map[string][]html.TemplateConfig    `@:"Inject{GroupBy=EchoServer,Default=primary}"`
+	funcMappers      []FuncMapper                        `@:"Inject"`
 }
 
 var _, _ = any(&EchoAppServerConfig{}).(Stereotype)
@@ -186,6 +209,58 @@ func (this *EchoAppServerConfig) resolveRenderer(name string) echo.Renderer {
 			return rends[0]
 		}
 	}
-	// TODO(template): Re-enable pkg/template/html auto-configuration when pkg/template is added.
-	return nil
+
+	tplCfg := this.config.Template(name)
+	fsProviders := this.templateFS[name]
+	if !tplCfg.enabled && len(fsProviders) == 0 {
+		return nil
+	}
+
+	ext := tplCfg.extension
+	if ext == "" {
+		ext = ".html"
+	}
+
+	var engine *html.Engine
+	if len(fsProviders) > 0 {
+		engine = html.NewFS(fsProviders[0].TemplateFS(), ext)
+	} else {
+		dir := tplCfg.directory
+		if dir == "" {
+			dir = "./views"
+		}
+		engine = html.New(dir, ext)
+	}
+
+	if tplCfg.leftDelim != "" && tplCfg.rightDelim != "" {
+		engine.Delims(tplCfg.leftDelim, tplCfg.rightDelim)
+	}
+	if tplCfg.reload {
+		engine.Reload(true)
+	}
+	if len(tplCfg.layouts) > 0 {
+		engine.SetDefaultLayouts(tplCfg.layouts...)
+	}
+	if len(tplCfg.contextKeys) > 0 {
+		engine.SetContextKeys(tplCfg.contextKeys...)
+	}
+
+	if len(this.funcMappers) > 0 {
+		fnMap := TemplateFunctionMap{}.New()
+		err := Try(func() {
+			for _, mapper := range this.funcMappers {
+				RaiseNilErr(fnMap.Load(mapper.FuncMap()))
+			}
+		})
+		err.LogError()
+		engine.AddFuncMap(fnMap.FuncMap())
+	}
+
+	if cfgs, ok := this.templateConfigs[name]; ok {
+		for _, customizer := range cfgs {
+			customizer.TemplateConfig(engine)
+		}
+	}
+
+	return engine
 }
