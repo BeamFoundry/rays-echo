@@ -8,9 +8,16 @@ import (
 	. "github.com/BeamFoundry/rays/pkg/core"
 )
 
+// ServerNameProvider may be implemented by dynamic components (such as prototype
+// security handlers) whose target Echo server name is supplied at runtime rather
+// than via a static [Server] / [EchoServer] struct tag.
+type ServerNameProvider interface {
+	ServerName() string
+}
+
 // EchoMwConfig binds per-server middleware configuration under the `rays.echo`
-// configuration prefix and resolves the active server entry using the parent's
-// [Server] / [EchoServer] annotation, defaulting to "primary".
+// configuration prefix and resolves the active server entry using [ServerNameProvider]
+// or the parent's [Server] / [EchoServer] annotation, defaulting to "primary".
 type EchoMwConfig[T any] struct {
 	ConfigurationProperties `Name:"rays.echo"`
 	servers                 map[string]*T
@@ -22,11 +29,15 @@ type EchoMwConfig[T any] struct {
 func (this *EchoMwConfig[T]) GetConfig(instance any) *T {
 	config := this.servers["primary"]
 
-	if vals, err := DefaultTypeCache.ParseForInterface[Server](reflect.TypeOf(instance)); err == nil {
-		if server := vals.GetOrDefault("Name", ""); server != "" {
-			if cfg, ok := this.servers[server]; ok && cfg != nil && !reflect.ValueOf(cfg).Elem().IsZero() {
-				config = cfg
-			}
+	var server string
+	if provider, ok := instance.(ServerNameProvider); ok {
+		server = provider.ServerName()
+	} else if vals, err := DefaultTypeCache.ParseForInterface[Server](reflect.TypeOf(instance)); err == nil {
+		server = vals.GetOrDefault("Name", "")
+	}
+	if server != "" {
+		if cfg, ok := this.servers[server]; ok && cfg != nil && !reflect.ValueOf(cfg).Elem().IsZero() {
+			config = cfg
 		}
 	}
 	return config

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -209,6 +210,14 @@ func IsCookieDecodeError(err error) bool {
 	return errors.As(err, &scErr) && scErr.IsDecode()
 }
 
+// IsRecoverableSessionReadError reports whether err represents a client-side or retired
+// session read failure (a Gorilla securecookie decode/validation error or a missing
+// FilesystemStore session file) where proceeding with a fresh session is safe, as opposed
+// to a backend storage I/O or permission error.
+func IsRecoverableSessionReadError(err error) bool {
+	return IsCookieDecodeError(err) || errors.Is(err, fs.ErrNotExist)
+}
+
 // SessionFromContext returns the default [*sessions.Session] for the current Echo request
 // using the cookie name configured on the [Session] middleware.
 func SessionFromContext(c *echo.Context) (*sessions.Session, error) {
@@ -233,6 +242,10 @@ func GetSession(name string, c *echo.Context) (*sessions.Session, error) {
 	}
 	sess, err := store.Get(c.Request(), name)
 	if sess != nil {
+		if err != nil && errors.Is(err, fs.ErrNotExist) {
+			sess.ID = ""
+			sess.IsNew = true
+		}
 		initialized, _ := c.Get(sessionInitializedContextKey).(map[string]bool)
 		if !initialized[name] {
 			if initialized == nil {
@@ -320,7 +333,7 @@ func SaveSessionIfDirty(c *echo.Context) error {
 		name = defaultSessionCookieName
 	}
 	sess, err := GetSession(name, c)
-	if err != nil && (sess == nil || !IsCookieDecodeError(err)) {
+	if err != nil && (sess == nil || !IsRecoverableSessionReadError(err)) {
 		c.Set(sessionSaveErrContextKey, err)
 		return err
 	}
@@ -365,7 +378,10 @@ func SaveSessionIfDirty(c *echo.Context) error {
 // cookie name ("sessionid"), allowing a single authenticated session to span multiple
 // listeners when desired. To isolate authentication realms between Echo servers, configure
 // a distinct named store instance (for example, `store: "memory:admin"`) and/or a distinct
-// `cookieName` per server.
+// `cookieName` per server. Note that for Gorilla's `cookie:<name>` and `filesystem:<name>`
+// drivers, unconfigured named instances inherit `"primary"`'s keys (and directory path for
+// filesystem), so define distinct `keyPairs` (and `path` for filesystem) or distinct
+// `cookieName` values when isolating realms with Gorilla drivers.
 //
 // # Example
 //
@@ -447,9 +463,16 @@ func (this *Session) PostConstruct(parent any) Error {
 			return err
 		}
 	} else if cfg.OptionOverrides != nil {
-		merged := mergeSessionOptionOverrides(storeDefaultOptions(cfg.Store), cfg.OptionOverrides)
-		if err := memory.ValidateCookieOptions(merged); err != nil {
-			return err
+		if base := storeDefaultOptions(cfg.Store); base != nil {
+			merged := mergeSessionOptionOverrides(base, cfg.OptionOverrides)
+			if err := memory.ValidateCookieOptions(merged); err != nil {
+				return err
+			}
+		} else if cfg.OptionOverrides.Secure != nil && !*cfg.OptionOverrides.Secure {
+			merged := mergeSessionOptionOverrides(nil, cfg.OptionOverrides)
+			if err := memory.ValidateCookieOptions(merged); err != nil {
+				return err
+			}
 		}
 	}
 	this.cfg = &cfg

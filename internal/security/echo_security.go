@@ -119,8 +119,8 @@ func (this *EchoSecurityHandler) sessionForWrite() (*sessions.Session, bool) {
 		return nil, false
 	}
 	sess, err := SessionFromContext(this.ctx)
-	if err != nil && (sess == nil || !IsCookieDecodeError(err)) {
-		// Unrecoverable store read error (e.g. filesystem I/O failure): mark dirty so
+	if err != nil && (sess == nil || !IsRecoverableSessionReadError(err)) {
+		// Unrecoverable store read error (e.g. filesystem permission/I/O failure): mark dirty so
 		// pre-commit persistence surfaces the failure instead of overwriting stored state.
 		MarkSessionDirty(this.ctx)
 		return nil, false
@@ -131,7 +131,7 @@ func (this *EchoSecurityHandler) sessionForWrite() (*sessions.Session, bool) {
 // SessionValue implements [SecurityHandler].
 func (this *EchoSecurityHandler) SessionValue(key string) any {
 	sess, err := SessionFromContext(this.ctx)
-	if err != nil && (sess == nil || !IsCookieDecodeError(err)) {
+	if err != nil && (sess == nil || !IsRecoverableSessionReadError(err)) {
 		return nil
 	}
 	return sess.Values[key]

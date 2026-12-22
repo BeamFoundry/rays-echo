@@ -12,6 +12,10 @@ import (
 // Logging out expires the browser cookie, but a previously copied cookie remains valid until
 // its MaxAge expires or the signing/encryption key is rotated. Use a server-side store (such as
 // memory or filesystem) when immediate server-side logout revocation is required.
+//
+// NOTE: Named cookie instances (e.g. "cookie:admin") fall back to the "primary" configuration
+// when omitted in YAML; configure distinct KeyPairs (and/or distinct cookieName values) to
+// isolate authentication realms between servers.
 type CookieStoreConfig struct {
 	// KeyPairs holds alternating authentication and optional encryption keys passed to
 	// [sessions.NewCookieStore].
@@ -27,6 +31,10 @@ type CookieStoreConfigOverride interface {
 }
 
 // FilesystemStoreConfig holds configuration options for creating a [*sessions.FilesystemStore].
+//
+// NOTE: Named filesystem instances (e.g. "filesystem:admin") fall back to the "primary"
+// configuration when omitted in YAML; configure distinct Path directories and KeyPairs (and/or
+// distinct cookieName values) to isolate authentication realms between servers.
 type FilesystemStoreConfig struct {
 	// Path specifies the directory where session files are stored. Empty uses [os.TempDir].
 	Path string

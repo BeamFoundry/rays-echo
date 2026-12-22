@@ -278,9 +278,26 @@ var _ = Describe("EchoSecurityRouter and EchoSecurityHandler", func() {
 
 		reqFSOld := httptest.NewRequest(http.MethodGet, "/home", http.NoBody)
 		reqFSOld.AddCookie(oldFSCookie)
-		cFSOld := app.NewContext(reqFSOld, httptest.NewRecorder())
+		recFSOld := httptest.NewRecorder()
+		cFSOld := app.NewContext(reqFSOld, recFSOld)
 		cFSOld.Set("_rays_echo_session_store", fsStore)
 		cFSOld.Set("_rays_echo_session_cookie_name", "sid")
-		Expect(EchoSecurityHandler{}.New(cFSOld, nil).SessionValue("user")).To(BeNil())
+		hFSOld := EchoSecurityHandler{}.New(cFSOld, nil)
+		Expect(hFSOld.SessionValue("user")).To(BeNil())
+		// A browser still carrying the retired FilesystemStore cookie (fs.ErrNotExist) must still
+		// be able to sign in cleanly and receive a fresh session cookie.
+		hFSOld.SetSessionValue("user", "bob")
+		Expect(hFSOld.Redirect("/home", http.StatusFound)).To(Succeed())
+		Expect(recFSOld.Code).To(Equal(http.StatusFound))
+		freshCookies := recFSOld.Result().Cookies()
+		Expect(freshCookies).To(HaveLen(1))
+		Expect(freshCookies[0].Value).NotTo(Equal(oldFSCookie.Value))
+
+		reqFSBob := httptest.NewRequest(http.MethodGet, "/home", http.NoBody)
+		reqFSBob.AddCookie(freshCookies[0])
+		cFSBob := app.NewContext(reqFSBob, httptest.NewRecorder())
+		cFSBob.Set("_rays_echo_session_store", fsStore)
+		cFSBob.Set("_rays_echo_session_cookie_name", "sid")
+		Expect(EchoSecurityHandler{}.New(cFSBob, nil).SessionValue("user")).To(Equal("bob"))
 	})
 })

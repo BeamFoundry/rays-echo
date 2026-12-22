@@ -3,6 +3,7 @@ package middleware_test
 import (
 	"crypto/subtle"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 
@@ -528,6 +529,10 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 				opts:  &sessions.Options{SameSite: http.SameSiteNoneMode, Secure: false},
 				yaml:  map[string]any{"cookieName": "sid"},
 			},
+			{
+				store: &deleterOnlyStore{},
+				yaml:  map[string]any{"cookieSameSite": "None", "cookieSecure": false},
+			},
 		} {
 			GetContainer().Reset()
 			Expect(GetContainer().LoadConfigAt(map[string]any{
@@ -541,6 +546,20 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 			GetContainer().EnableScanning()
 			Expect(GetContainer().Initialize()).To(HaveOccurred())
 		}
+
+		// Custom store with partial override (e.g. SameSite=None without explicit cookieSecure)
+		// must NOT be rejected at startup because its runtime default options may set Secure=true.
+		GetContainer().Reset()
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"primary": "memory",
+			"memory":  map[string]any{"primary": map[string]any{"gcInterval": "0s"}},
+		}, "rays.echo.sessions")).NotTo(HaveOccurred())
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"servers": map[string]any{"primary": map[string]any{"session": map[string]any{"cookieSameSite": "None"}}},
+		}, "rays.echo")).NotTo(HaveOccurred())
+		AddBeamFor(&sessionParent{customStore: &deleterOnlyStore{}})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
 
 		// Runtime validation in SaveSessionIfDirty rejects invalid handler-mutated options,
 		// and MarkSessionRotate works with custom Delete(string) stores as well as FilesystemStore.
@@ -586,6 +605,30 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 		_, decodeErr := cookieStore.Get(reqCorrupt, "sid")
 		Expect(IsCookieDecodeError(decodeErr)).To(BeTrue())
 		Expect(IsCookieDecodeError(errors.New("io error"))).To(BeFalse())
+		Expect(IsRecoverableSessionReadError(decodeErr)).To(BeTrue())
+		Expect(IsRecoverableSessionReadError(fs.ErrNotExist)).To(BeTrue())
+		Expect(IsRecoverableSessionReadError(fs.ErrPermission)).To(BeFalse())
+
+		// GetSession clears the retired ID when FilesystemStore reports fs.ErrNotExist.
+		fsRec := httptest.NewRecorder()
+		fsReq1 := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		sFS1, err := rotFSStore.Get(fsReq1, "sid")
+		Expect(err).NotTo(HaveOccurred())
+		sFS1.Values["k"] = "v"
+		Expect(rotFSStore.Save(fsReq1, fsRec, sFS1)).NotTo(HaveOccurred())
+		retiredFSCookie := fsRec.Result().Cookies()[0]
+		sFS1.Options.MaxAge = -1
+		Expect(rotFSStore.Save(fsReq1, httptest.NewRecorder(), sFS1)).NotTo(HaveOccurred())
+
+		fsReq2 := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		fsReq2.AddCookie(retiredFSCookie)
+		cMissingFS := eRuntime.NewContext(fsReq2, httptest.NewRecorder())
+		cMissingFS.Set("_rays_echo_session_store", rotFSStore)
+		sMissing, mErr := GetSession("sid", cMissingFS)
+		Expect(mErr).To(MatchError(fs.ErrNotExist))
+		Expect(sMissing).NotTo(BeNil())
+		Expect(sMissing.ID).To(BeEmpty())
+		Expect(sMissing.IsNew).To(BeTrue())
 	})
 
 	It("configures and runs Csrf middleware with all customizers", func() {

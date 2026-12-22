@@ -132,6 +132,41 @@ func (this *LocaleConfig) MessageSourceValidator() *DefaultMessageSourceValidato
 	return this.messageSourceValidator
 }
 
+type TestAdminSecController struct {
+	EchoController
+	EchoServer `Name:"admin"`
+}
+
+func (this *TestAdminSecController) Dashboard(
+	_ struct {
+		RequestMapping `Path:"/dashboard" Method:"GET"`
+	},
+	c *echo.Context,
+) error {
+	sess, err := SessionFromContext(c)
+	Expect(err).NotTo(HaveOccurred())
+	sess.Values["visited"] = true
+	MarkSessionDirty(c)
+	return c.String(http.StatusOK, "admin-ok")
+}
+
+type TestAdminSecurityConfiguration struct {
+	Configuration
+}
+
+func (this *TestAdminSecurityConfiguration) AdminHttpSecurity(
+	_ struct {
+		EchoServer `Name:"admin"`
+	},
+) *HttpSecurity {
+	return (&HttpSecurityBuilder{}).
+		AuthorizedHTTPRequests().
+		Paths("/dashboard").PermitAll().
+		And().AnyRequest().DenyAll().
+		FormLogin().ViewName("testdata/views/login").
+		And().Build()
+}
+
 type TestSecurityConfiguration struct {
 	Configuration
 	encoder             PasswordEncoder                  `@:"Inject"`
@@ -319,5 +354,37 @@ var _ = Describe("EchoSecurityAppHandler", func() {
 
 	Context("With Locale MessageSourceValidator", func() {
 		runSecuritySuite(true)
+	})
+
+	It("resolves per-server session and CSRF YAML settings for secondary HttpSecurity servers", func() {
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"servers": map[string]any{
+				"admin": map[string]any{
+					"address": ":0",
+					"session": map[string]any{
+						"store":      "memory:admin",
+						"cookieName": "admin_sid",
+					},
+					"csrf": map[string]any{
+						"cookieName": "_admin_csrf",
+					},
+				},
+			},
+		}, "rays.echo")).NotTo(HaveOccurred())
+
+		AddBeamFor(&TestAdminSecController{})
+		AddBeamFor(&TestAdminSecurityConfiguration{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+
+		provider := GetBeamScopedInstance[EchoAppProvider]()
+		adminApp, err := provider.Provide(reflect.TypeFor[*TestAdminSecController]())
+		Expect(err).NotTo(HaveOccurred())
+
+		client := TestClient{}.New(adminApp)
+		resp := client.GET("/dashboard")
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		Expect(client.GetCookieValue("_admin_csrf")).NotTo(BeEmpty())
+		Expect(client.GetCookieValue("admin_sid")).NotTo(BeEmpty())
 	})
 })

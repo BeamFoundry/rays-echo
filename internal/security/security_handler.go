@@ -67,6 +67,12 @@ func (this *EchoSecurityAppHandler) WithContext(ctx context.Context) Error {
 	return nil
 }
 
+// ServerName implements [internal.ServerNameProvider], allowing embedded [Session] and [Csrf]
+// middlewares to resolve per-server YAML configuration under `rays.echo.servers.<instance>`.
+func (this *EchoSecurityAppHandler) ServerName() string {
+	return this.instance
+}
+
 // EnableCsrf implements [SecurityAppHandler].
 func (this *EchoSecurityAppHandler) EnableCsrf(skipper func(SecurityHandler) bool) {
 	this.csrfSkipper = skipper
