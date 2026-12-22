@@ -1,0 +1,24 @@
+rays:
+  echo:
+    servers:
+      primary:
+        address: ":1323"
+        config:
+          formParseMaxMemory: 33554432 # 32MB
+          enablePathUnescapingStaticFiles: false
+          noGroupAutoRegister404Routes: false
+        start:
+          listenerNetwork: "tcp4"
+          gracefulTimeout: 10s
+          hideBanner: false
+          hidePort: false
+        template:
+          enabled: false
+          directory: ""
+          extension: ".html"
+          layouts: []
+          leftDelim: "{{"
+          rightDelim: "}}"
+          reload: false
+          contextKeys:
+            - Csrf

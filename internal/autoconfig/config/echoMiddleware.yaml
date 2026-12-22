@@ -1,0 +1,122 @@
+rays:
+  echo:
+    servers:
+      primary:
+        session:
+          store: null
+          cookieName: "sessionid"
+          cookieDomain: ""
+          cookiePath: ""
+          cookieSameSite: ""
+          cookieMaxAge: null
+          cookieSecure: null
+          cookieHTTPOnly: null
+          cookiePartitioned: null
+        csrf:
+          tokenLength: 32
+          tokenLookup: "header:X-CSRF-Token"
+          contextKey: "csrf"
+          cookieName: "_csrf"
+          cookieDomain: ""
+          cookiePath: ""
+          cookieMaxAge: 86400
+          cookieSecure: false
+          cookieHTTPOnly: false
+          cookieSameSite: "Lax"
+          trustedOrigins: []
+        basicauth:
+          users:
+            admin: null
+          realm: "Restricted"
+          allowedCheckLimit: 1
+        keyauth:
+          keyLookup: "header:Authorization:Bearer "
+          allowedCheckLimit: 1
+          continueOnIgnoredError: false
+        requestLogger:
+          handleError: false
+          logLatency: true
+          logProtocol: false
+          logRemoteIP: true
+          logHost: false
+          logMethod: true
+          logURI: true
+          logURIPath: false
+          logRoutePath: false
+          logRequestID: false
+          logReferer: false
+          logUserAgent: false
+          logStatus: true
+          logContentLength: false
+          logResponseSize: false
+          logHeaders: []
+          logQueryParams: []
+          logFormValues: []
+        recover:
+          stackSize: 4096
+          disableStackAll: false
+          disablePrintStack: false
+        cors:
+          allowOrigins:
+            - "*"
+          allowMethods: []
+          allowHeaders: []
+          allowCredentials: false
+          exposeHeaders: []
+          maxAge: 0
+        requestID:
+          targetHeader: "X-Request-Id"
+        secure:
+          xssProtection: "1; mode=block"
+          contentTypeNosniff: "nosniff"
+          xFrameOptions: "SAMEORIGIN"
+          hstsMaxAge: 0
+          hstsExcludeSubdomains: false
+          contentSecurityPolicy: ""
+          cspReportOnly: false
+          hstsPreloadEnabled: false
+          referrerPolicy: ""
+        contextTimeout:
+          timeout: 30s
+        gzip:
+          level: -1
+          minLength: 0
+        decompress:
+          maxDecompressedSize: 104857600 # 100MB
+        bodyLimit:
+          limitBytes: 2097152 # 2MB
+        bodyDump:
+          maxRequestBytes: 5242880 # 5MB
+          maxResponseBytes: 5242880 # 5MB
+        rateLimiter:
+          rate: 10
+          burst: 30
+          expiresIn: 3m
+        static:
+          root: "."
+          index: "index.html"
+          html5: false
+          browse: false
+          ignoreBase: false
+          enablePathUnescaping: false
+          directoryListTemplate: ""
+        rewrite:
+          rules: {}
+        redirect:
+          mode: "HTTPS"
+          code: 301
+        addTrailingSlash:
+          redirectCode: 0
+        removeTrailingSlash:
+          redirectCode: 0
+        methodOverride:
+          header: "X-HTTP-Method-Override"
+        proxy:
+          retryCount: 0
+          rewrite: {}
+          contextKey: "target"
+        otel:
+          serverName: ""
+          capturedContextKeys:
+            - httpPolicy
+          logMissingContextKeys: false

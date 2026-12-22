@@ -1,0 +1,36 @@
+rays:
+  echo:
+    sessions:
+      primary: memory
+      memory:
+        primary:
+          gcInterval: 10s
+          path: "/"
+          domain: ""
+          maxAge: 1800
+          secure: false
+          httpOnly: true
+          partitioned: false
+          sameSite: "Lax"
+      cookie:
+        primary:
+          keyPairs: []
+          path: "/"
+          domain: ""
+          maxAge: 1800
+          secure: false
+          httpOnly: true
+          partitioned: false
+          sameSite: "Lax"
+      filesystem:
+        primary:
+          path: ""
+          maxLength: 4096
+          keyPairs: []
+          cookiePath: "/"
+          domain: ""
+          maxAge: 1800
+          secure: false
+          httpOnly: true
+          partitioned: false
+          sameSite: "Lax"
