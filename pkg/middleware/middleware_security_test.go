@@ -529,6 +529,14 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 				yaml:  map[string]any{"cookieMaxAge": 0},
 			},
 			{
+				store: func() sessions.Store {
+					s := sessions.NewFilesystemStore(GinkgoT().TempDir(), []byte("0123456789abcdef0123456789abcdef"))
+					s.Options.MaxAge = 0
+					return s
+				}(),
+				yaml: map[string]any{"cookieName": "sid"},
+			},
+			{
 				store: &deleterOnlyStore{},
 				opts:  &sessions.Options{SameSite: http.SameSiteNoneMode, Secure: false},
 				yaml:  map[string]any{"cookieName": "sid"},

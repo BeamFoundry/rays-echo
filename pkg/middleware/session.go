@@ -473,11 +473,12 @@ func (this *Session) PostConstruct(parent any) Error {
 	if customizer, ok := parent.(SessionConfig); ok {
 		customizer.SessionConfig(&cfg)
 	}
-	if cfg.Options != nil {
+	switch {
+	case cfg.Options != nil:
 		if err := validateStoreCookieOptions(cfg.Store, *cfg.Options); err != nil {
 			return err
 		}
-	} else if cfg.OptionOverrides != nil {
+	case cfg.OptionOverrides != nil:
 		if base := storeDefaultOptions(cfg.Store); base != nil {
 			merged := mergeSessionOptionOverrides(base, cfg.OptionOverrides)
 			if err := validateStoreCookieOptions(cfg.Store, merged); err != nil {
@@ -486,6 +487,12 @@ func (this *Session) PostConstruct(parent any) Error {
 		} else if cfg.OptionOverrides.Secure != nil && !*cfg.OptionOverrides.Secure {
 			merged := mergeSessionOptionOverrides(nil, cfg.OptionOverrides)
 			if err := memory.ValidateCookieOptions(merged); err != nil {
+				return err
+			}
+		}
+	default:
+		if fsStore, ok := cfg.Store.(*sessions.FilesystemStore); ok && fsStore.Options != nil {
+			if err := validateStoreCookieOptions(cfg.Store, *fsStore.Options); err != nil {
 				return err
 			}
 		}
