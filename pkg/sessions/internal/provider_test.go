@@ -91,10 +91,9 @@ var _ = Describe("SessionStoreProvider", func() {
 		_, err = provider.Provide("cookie:invalid")
 		Expect(err).To(HaveOccurred())
 
-		// Unknown driver falls back to primary.
-		unknownStore, err := provider.Provide("unknown:primary")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(unknownStore).To(BeIdenticalTo(defaultStore))
+		// Unknown driver returns an explicit UnknownSessionStore error instead of falling back to primary.
+		_, err = provider.Provide("unknown:primary")
+		Expect(err).To(MatchError(ContainSubstring("UnknownSessionStore")))
 
 		Expect(GetContainer().Shutdown()).NotTo(HaveOccurred())
 	})

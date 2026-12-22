@@ -525,6 +525,10 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 				yaml:  map[string]any{"cookiePartitioned": true, "cookieSecure": false},
 			},
 			{
+				store: sessions.NewFilesystemStore(GinkgoT().TempDir(), []byte("0123456789abcdef0123456789abcdef")),
+				yaml:  map[string]any{"cookieMaxAge": 0},
+			},
+			{
 				store: &deleterOnlyStore{},
 				opts:  &sessions.Options{SameSite: http.SameSiteNoneMode, Secure: false},
 				yaml:  map[string]any{"cookieName": "sid"},
@@ -624,11 +628,24 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 		fsReq2.AddCookie(retiredFSCookie)
 		cMissingFS := eRuntime.NewContext(fsReq2, httptest.NewRecorder())
 		cMissingFS.Set("_rays_echo_session_store", rotFSStore)
+		cMissingFS.Set("_rays_echo_session_cookie_name", "sid")
 		sMissing, mErr := GetSession("sid", cMissingFS)
 		Expect(mErr).To(MatchError(fs.ErrNotExist))
 		Expect(sMissing).NotTo(BeNil())
 		Expect(sMissing.ID).To(BeEmpty())
 		Expect(sMissing.IsNew).To(BeTrue())
+
+		// Saving a replacement session assigns a new ID; a subsequent GetSession in the same
+		// request must NOT clear that new ID even though Gorilla caches the initial fs.ErrNotExist.
+		sMissing.Values["recovered"] = true
+		MarkSessionDirty(cMissingFS)
+		Expect(SaveSessionIfDirty(cMissingFS)).To(Succeed())
+		Expect(sMissing.ID).NotTo(BeEmpty())
+		newSavedID := sMissing.ID
+
+		sMissingAgain, mErr2 := GetSession("sid", cMissingFS)
+		Expect(mErr2).To(MatchError(fs.ErrNotExist))
+		Expect(sMissingAgain.ID).To(Equal(newSavedID))
 	})
 
 	It("configures and runs Csrf middleware with all customizers", func() {

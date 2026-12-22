@@ -184,6 +184,9 @@ func (this *filesystemStoreEngine) Store(name string) (sessions.Store, Error) {
 	if err := memory.ValidateCookieOptions(cfg.Options); err != nil {
 		return nil, err
 	}
+	if cfg.Options.MaxAge <= 0 {
+		return nil, NewError("InvalidSessionConfig", "filesystem session maxAge must be positive (Gorilla treats MaxAge <= 0 as deletion)")
+	}
 	if cfg.MaxLength < 0 {
 		return nil, NewError("InvalidSessionConfig", "filesystem session maxLength cannot be negative")
 	}

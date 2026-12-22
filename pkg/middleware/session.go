@@ -189,6 +189,16 @@ func storeDefaultOptions(store sessions.Store) *sessions.Options {
 	}
 }
 
+func validateStoreCookieOptions(store sessions.Store, opts sessions.Options) Error {
+	if err := memory.ValidateCookieOptions(opts); err != nil {
+		return err
+	}
+	if _, isFS := store.(*sessions.FilesystemStore); isFS && opts.MaxAge <= 0 {
+		return NewError("InvalidSessionConfig", "filesystem session store requires a positive cookieMaxAge (Gorilla treats MaxAge <= 0 as deletion)")
+	}
+	return nil
+}
+
 func applySessionOptions(sess *sessions.Session, opts *sessions.Options, overrides *SessionOptionOverrides) {
 	if opts != nil {
 		copied := *opts
@@ -242,10 +252,6 @@ func GetSession(name string, c *echo.Context) (*sessions.Session, error) {
 	}
 	sess, err := store.Get(c.Request(), name)
 	if sess != nil {
-		if err != nil && errors.Is(err, fs.ErrNotExist) {
-			sess.ID = ""
-			sess.IsNew = true
-		}
 		initialized, _ := c.Get(sessionInitializedContextKey).(map[string]bool)
 		if !initialized[name] {
 			if initialized == nil {
@@ -253,6 +259,10 @@ func GetSession(name string, c *echo.Context) (*sessions.Session, error) {
 				c.Set(sessionInitializedContextKey, initialized)
 			}
 			initialized[name] = true
+			if err != nil && errors.Is(err, fs.ErrNotExist) {
+				sess.ID = ""
+				sess.IsNew = true
+			}
 			opts, _ := c.Get(sessionOptionsContextKey).(*sessions.Options)
 			overrides, _ := c.Get(sessionOptionOverridesContextKey).(*SessionOptionOverrides)
 			applySessionOptions(sess, opts, overrides)
@@ -273,6 +283,10 @@ func SessionStoreFromContext(c *echo.Context) sessions.Store {
 
 // MarkSessionDirty flags the active request session so the [Session] middleware saves it
 // once immediately before response headers are committed.
+//
+// Callers writing raw Echo responses (such as c.JSON or c.String) that need to abort the
+// response if session persistence fails should call [SaveSessionIfDirty] explicitly before
+// writing response headers.
 func MarkSessionDirty(c *echo.Context) {
 	c.Set(sessionDirtyContextKey, true)
 	c.Set(sessionSaveErrContextKey, nil)
@@ -372,7 +386,8 @@ func SaveSessionIfDirty(c *echo.Context) error {
 //
 // NOTE: This middleware is marked with [PostAuthorisationFilter]. When used with
 // rays-web-security, embedded instances are skipped and managed automatically by the
-// security filter chain.
+// security filter chain. In standalone apps without HttpSecurity, embed [Session] at most
+// once per request path (Gorilla's request registry keys sessions by cookie name per request).
 //
 // WARNING: By default, all Echo servers share the primary session store and default
 // cookie name ("sessionid"), allowing a single authenticated session to span multiple
@@ -459,13 +474,13 @@ func (this *Session) PostConstruct(parent any) Error {
 		customizer.SessionConfig(&cfg)
 	}
 	if cfg.Options != nil {
-		if err := memory.ValidateCookieOptions(*cfg.Options); err != nil {
+		if err := validateStoreCookieOptions(cfg.Store, *cfg.Options); err != nil {
 			return err
 		}
 	} else if cfg.OptionOverrides != nil {
 		if base := storeDefaultOptions(cfg.Store); base != nil {
 			merged := mergeSessionOptionOverrides(base, cfg.OptionOverrides)
-			if err := memory.ValidateCookieOptions(merged); err != nil {
+			if err := validateStoreCookieOptions(cfg.Store, merged); err != nil {
 				return err
 			}
 		} else if cfg.OptionOverrides.Secure != nil && !*cfg.OptionOverrides.Secure {

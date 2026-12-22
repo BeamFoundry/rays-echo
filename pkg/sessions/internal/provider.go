@@ -3,6 +3,7 @@
 package internal
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 
@@ -70,7 +71,7 @@ func (this *SessionStoreProviderService) PostConstruct() Error {
 //   - "" or "default" returns the configured primary store;
 //   - "<driver>" resolves instance "primary" on that driver;
 //   - "<driver>:<instance>" resolves the named instance on that driver;
-//   - unknown drivers fall back to the configured primary store.
+//   - unknown drivers return an UnknownSessionStore [Error].
 func (this *SessionStoreProviderService) Provide(name string) (sessions.Store, Error) {
 	if name == "" || name == "default" {
 		return this.primary, nil
@@ -99,5 +100,5 @@ func (this *SessionStoreProviderService) Provide(name string) (sessions.Store, E
 		this.cache[cfg] = st
 		return st, nil
 	}
-	return this.primary, nil
+	return nil, NewError("UnknownSessionStore", fmt.Sprintf("unknown session store driver %q", cfg.Provider))
 }

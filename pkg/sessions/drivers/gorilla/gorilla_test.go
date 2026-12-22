@@ -185,14 +185,28 @@ var _ = Describe("Gorilla Session Store Drivers", func() {
 		GetContainer().EnableScanning()
 		Expect(GetContainer().Initialize()).To(HaveOccurred())
 
-		// Negative maxLength is rejected, while maxLength: 0 (unlimited) is accepted.
+		// Negative maxLength and nonpositive maxAge are rejected, while maxLength: 0 (unlimited) with positive maxAge is accepted.
 		GetContainer().Reset()
 		Expect(GetContainer().LoadConfigAt(map[string]any{
 			"primary": "filesystem",
 			"filesystem": map[string]any{
 				"primary": map[string]any{
 					"keyPairs":  []any{"0123456789abcdef0123456789abcdef"},
+					"maxAge":    1800,
 					"maxLength": -1,
+				},
+			},
+		}, "rays.echo.sessions")).NotTo(HaveOccurred())
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(HaveOccurred())
+
+		GetContainer().Reset()
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"primary": "filesystem",
+			"filesystem": map[string]any{
+				"primary": map[string]any{
+					"keyPairs": []any{"0123456789abcdef0123456789abcdef"},
+					"maxAge":   0,
 				},
 			},
 		}, "rays.echo.sessions")).NotTo(HaveOccurred())
@@ -206,6 +220,7 @@ var _ = Describe("Gorilla Session Store Drivers", func() {
 				"primary": map[string]any{
 					"path":      GinkgoT().TempDir(),
 					"keyPairs":  []any{"0123456789abcdef0123456789abcdef"},
+					"maxAge":    1800,
 					"maxLength": 0,
 				},
 			},
