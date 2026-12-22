@@ -209,6 +209,13 @@ var _ = Describe("Echo Validator Auto-Wiring", func() {
 		appFallback.ServeHTTP(recInvalid, reqInvalid)
 		Expect(recInvalid.Code).To(Equal(http.StatusBadRequest))
 
+		reqValid := httptest.NewRequest(http.MethodPost, "/val/check", strings.NewReader(`{"email":"a@b.com"}`))
+		reqValid.Header.Set("Content-Type", echo.MIMEApplicationJSON)
+		recValid := httptest.NewRecorder()
+		appFallback.ServeHTTP(recValid, reqValid)
+		Expect(recValid.Code).To(Equal(http.StatusOK))
+		Expect(recValid.Body.String()).To(Equal("a@b.com"))
+
 		secAppOnly, err := provider.Provide(reflect.TypeFor[*secondaryValidatorController]())
 		Expect(err).NotTo(HaveOccurred())
 		reqSecOnly := httptest.NewRequest(http.MethodPost, "/val/check", strings.NewReader(`{"email":"a@b.com"}`))

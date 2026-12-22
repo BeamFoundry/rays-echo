@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"maps"
+
 	"github.com/labstack/echo/v5"
 	echomw "github.com/labstack/echo/v5/middleware"
 
@@ -41,10 +43,8 @@ type rewriteConfig struct {
 var _, _ = any(&EchoMwConfig[rewriteConfig]{}).(Stereotype)
 
 func (this *rewriteConfig) Config() echomw.RewriteConfig {
-	rules := this.rewrite.rules
-	if rules == nil {
-		rules = map[string]string{}
-	}
+	rules := make(map[string]string, len(this.rewrite.rules))
+	maps.Copy(rules, this.rewrite.rules)
 	return echomw.RewriteConfig{
 		Rules: rules,
 	}

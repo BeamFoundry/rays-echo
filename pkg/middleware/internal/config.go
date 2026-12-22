@@ -24,7 +24,7 @@ func (this *EchoMwConfig[T]) GetConfig(instance any) *T {
 
 	if vals, err := DefaultTypeCache.ParseForInterface[Server](reflect.TypeOf(instance)); err == nil {
 		if server := vals.GetOrDefault("Name", ""); server != "" {
-			if cfg, ok := this.servers[server]; ok {
+			if cfg, ok := this.servers[server]; ok && cfg != nil && !reflect.ValueOf(cfg).Elem().IsZero() {
 				config = cfg
 			}
 		}

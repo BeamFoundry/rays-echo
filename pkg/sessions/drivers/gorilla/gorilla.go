@@ -7,6 +7,11 @@ import (
 )
 
 // CookieStoreConfig holds configuration options for creating a [*sessions.CookieStore].
+//
+// NOTE: Gorilla's CookieStore is stateless — session data lives entirely in the client cookie.
+// Logging out expires the browser cookie, but a previously copied cookie remains valid until
+// its MaxAge expires or the signing/encryption key is rotated. Use a server-side store (such as
+// memory or filesystem) when immediate server-side logout revocation is required.
 type CookieStoreConfig struct {
 	// KeyPairs holds alternating authentication and optional encryption keys passed to
 	// [sessions.NewCookieStore].

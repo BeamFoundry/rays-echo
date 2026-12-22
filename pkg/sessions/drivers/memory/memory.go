@@ -39,6 +39,7 @@ type MemoryConfigOverride interface {
 
 type memoryEntry struct {
 	expiresAt time.Time
+	name      string
 	data      []byte
 }
 
@@ -183,7 +184,7 @@ func (s *MemoryStore) New(r *http.Request, name string) (*sessions.Session, erro
 		ok = false
 	}
 	s.mu.Unlock()
-	if !ok {
+	if !ok || entry.name != name {
 		return session, nil
 	}
 
@@ -201,6 +202,16 @@ func (s *MemoryStore) New(r *http.Request, name string) (*sessions.Session, erro
 // When session.Options.MaxAge < 0, the session is deleted from memory and an expired
 // deletion cookie is sent to the client.
 func (s *MemoryStore) Save(_ *http.Request, w http.ResponseWriter, session *sessions.Session) error {
+	return s.save(w, session, "")
+}
+
+// RotateSave atomically retires oldID and persists session under a new ID after encoding
+// succeeds, preventing loss of the predecessor session if serialization fails.
+func (s *MemoryStore) RotateSave(_ *http.Request, w http.ResponseWriter, oldID string, session *sessions.Session) error {
+	return s.save(w, session, oldID)
+}
+
+func (s *MemoryStore) save(w http.ResponseWriter, session *sessions.Session, rotateFromID string) error {
 	if session.Options == nil {
 		s.mu.RLock()
 		opts := s.defaultOptionsLocked()
@@ -209,9 +220,14 @@ func (s *MemoryStore) Save(_ *http.Request, w http.ResponseWriter, session *sess
 	}
 
 	if session.Options.MaxAge < 0 {
+		s.mu.Lock()
 		if session.ID != "" {
-			s.Delete(session.ID)
+			delete(s.entries, session.ID)
 		}
+		if rotateFromID != "" {
+			delete(s.entries, rotateFromID)
+		}
+		s.mu.Unlock()
 		http.SetCookie(w, sessions.NewCookie(session.Name(), "", session.Options))
 		return nil
 	}
@@ -234,13 +250,19 @@ func (s *MemoryStore) Save(_ *http.Request, w http.ResponseWriter, session *sess
 	s.mu.Lock()
 	if !session.IsNew {
 		existing, ok := s.entries[session.ID]
-		if !ok || (!existing.expiresAt.IsZero() && now.After(existing.expiresAt)) {
-			delete(s.entries, session.ID)
+		if !ok || existing.name != session.Name() || (!existing.expiresAt.IsZero() && now.After(existing.expiresAt)) {
+			if ok && existing.name == session.Name() {
+				delete(s.entries, session.ID)
+			}
 			s.mu.Unlock()
 			return ErrSessionInvalidated
 		}
 	}
+	if rotateFromID != "" {
+		delete(s.entries, rotateFromID)
+	}
 	s.entries[session.ID] = memoryEntry{
+		name:      session.Name(),
 		data:      data,
 		expiresAt: expiresAt,
 	}

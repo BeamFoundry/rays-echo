@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +39,25 @@ func (brokenStore) New(_ *http.Request, _ string) (*sessions.Session, error) {
 
 func (brokenStore) Save(_ *http.Request, _ http.ResponseWriter, _ *sessions.Session) error {
 	return errors.New("backend unavailable")
+}
+
+type nonDecodeReadErrorStore struct {
+	saveCalled bool
+}
+
+func (s *nonDecodeReadErrorStore) Get(_ *http.Request, name string) (*sessions.Session, error) {
+	sess := sessions.NewSession(s, name)
+	sess.ID = "existing-id"
+	return sess, &fs.PathError{Op: "open", Path: "/tmp/session", Err: fs.ErrPermission}
+}
+
+func (s *nonDecodeReadErrorStore) New(r *http.Request, name string) (*sessions.Session, error) {
+	return s.Get(r, name)
+}
+
+func (s *nonDecodeReadErrorStore) Save(_ *http.Request, _ http.ResponseWriter, _ *sessions.Session) error {
+	s.saveCalled = true
+	return nil
 }
 
 func (r *stubRenderer) Render(_ *echo.Context, w io.Writer, name string, data any) error {
@@ -129,19 +149,21 @@ var _ = Describe("EchoSecurityRouter and EchoSecurityHandler", func() {
 		h.SessionRefresh()
 		h.SessionReset()
 
-		// SessionRefresh with active MemoryStore deletes old ID.
+		// SessionRefresh defers retirement until SaveSessionIfDirty runs (atomic RotateSave on MemoryStore).
 		store := memory.New(memory.MemoryConfig{})
 		defer store.Close()
 		c.Set("_rays_echo_session_store", store)
 		c.Set("_rays_echo_session_cookie_name", "sid")
 		h.SetSessionValue("u", "alice")
+		Expect(middleware.SaveSessionIfDirty(c)).To(Succeed())
 		sess, err := middleware.SessionFromContext(c)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(sess.Save(req, rec)).NotTo(HaveOccurred())
 		oldID := sess.ID
 		Expect(oldID).NotTo(BeEmpty())
 		h.SessionRefresh()
 		Expect(sess.ID).To(BeEmpty())
+		Expect(middleware.SaveSessionIfDirty(c)).To(Succeed())
+		Expect(sess.ID).NotTo(Equal(oldID))
 
 		// RenderView with Csrf in context: nil data, map without Csrf, and map with Csrf.
 		c.Set("Csrf", "tok-abc")
@@ -210,5 +232,55 @@ var _ = Describe("EchoSecurityRouter and EchoSecurityHandler", func() {
 				Expect(wErr).To(MatchError(ContainSubstring("backend unavailable")))
 			}
 		}
+
+		// Non-decode storage read error returning a non-nil empty session (like FilesystemStore
+		// encountering fs.ErrPermission) must NOT overwrite stored session data.
+		readErrStore := &nonDecodeReadErrorStore{}
+		cReadErr := app.NewContext(httptest.NewRequest(http.MethodPost, "/login", http.NoBody), httptest.NewRecorder())
+		cReadErr.Set("_rays_echo_session_store", readErrStore)
+		cReadErr.Set("_rays_echo_session_cookie_name", "sid")
+		hReadErr := EchoSecurityHandler{}.New(cReadErr, nil)
+		Expect(hReadErr.SessionValue("user")).To(BeNil())
+		hReadErr.SetSessionValue("user", "alice")
+		Expect(hReadErr.Redirect("/home", http.StatusFound)).To(MatchError(fs.ErrPermission))
+		Expect(readErrStore.saveCalled).To(BeFalse())
+
+		// FilesystemStore SessionRefresh retires the old session file once the replacement is saved.
+		fsStore := sessions.NewFilesystemStore(GinkgoT().TempDir(), []byte("0123456789abcdef0123456789abcdef"))
+		recFS1 := httptest.NewRecorder()
+		cFS1 := app.NewContext(httptest.NewRequest(http.MethodPost, "/login", http.NoBody), recFS1)
+		cFS1.Set("_rays_echo_session_store", fsStore)
+		cFS1.Set("_rays_echo_session_cookie_name", "sid")
+		hFS1 := EchoSecurityHandler{}.New(cFS1, nil)
+		hFS1.SetSessionValue("user", "alice")
+		Expect(hFS1.Redirect("/home", http.StatusFound)).To(Succeed())
+		oldFSCookie := recFS1.Result().Cookies()[0]
+
+		reqFS2 := httptest.NewRequest(http.MethodPost, "/refresh", http.NoBody)
+		reqFS2.AddCookie(oldFSCookie)
+		recFS2 := httptest.NewRecorder()
+		cFS2 := app.NewContext(reqFS2, recFS2)
+		cFS2.Set("_rays_echo_session_store", fsStore)
+		cFS2.Set("_rays_echo_session_cookie_name", "sid")
+		hFS2 := EchoSecurityHandler{}.New(cFS2, nil)
+		hFS2.SessionRefresh()
+		Expect(hFS2.Redirect("/home", http.StatusFound)).To(Succeed())
+		newFSCookie := recFS2.Result().Cookies()[0]
+		Expect(newFSCookie.Value).NotTo(Equal(oldFSCookie.Value))
+
+		// Old filesystem session cookie is retired (file deleted), while new cookie works.
+		reqFSNew := httptest.NewRequest(http.MethodGet, "/home", http.NoBody)
+		reqFSNew.AddCookie(newFSCookie)
+		cFSNew := app.NewContext(reqFSNew, httptest.NewRecorder())
+		cFSNew.Set("_rays_echo_session_store", fsStore)
+		cFSNew.Set("_rays_echo_session_cookie_name", "sid")
+		Expect(EchoSecurityHandler{}.New(cFSNew, nil).SessionValue("user")).To(Equal("alice"))
+
+		reqFSOld := httptest.NewRequest(http.MethodGet, "/home", http.NoBody)
+		reqFSOld.AddCookie(oldFSCookie)
+		cFSOld := app.NewContext(reqFSOld, httptest.NewRecorder())
+		cFSOld.Set("_rays_echo_session_store", fsStore)
+		cFSOld.Set("_rays_echo_session_cookie_name", "sid")
+		Expect(EchoSecurityHandler{}.New(cFSOld, nil).SessionValue("user")).To(BeNil())
 	})
 })

@@ -14,7 +14,7 @@ var _ = Describe("MemoryStore internal decode handling", func() {
 		defer store.Close()
 
 		store.mu.Lock()
-		store.entries["corrupt"] = memoryEntry{data: []byte{0xff, 0x00, 0xfe, 0x01}}
+		store.entries["corrupt"] = memoryEntry{name: "sid", data: []byte{0xff, 0x00, 0xfe, 0x01}}
 		store.mu.Unlock()
 
 		req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"maps"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -97,7 +98,7 @@ var _, _ = any(&EchoMwConfig[proxyConfig]{}).(Stereotype)
 func (this *proxyConfig) Config() echomw.ProxyConfig {
 	config := echomw.DefaultProxyConfig
 	config.RetryCount = this.proxy.retryCount
-	config.Rewrite = this.proxy.rewrite
+	config.Rewrite = maps.Clone(this.proxy.rewrite)
 	if this.proxy.contextKey != "" {
 		config.ContextKey = this.proxy.contextKey
 	}

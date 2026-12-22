@@ -11,6 +11,7 @@ import (
 
 	. "github.com/BeamFoundry/rays-echo/pkg/core"
 	. "github.com/BeamFoundry/rays-echo/pkg/middleware/internal"
+	"github.com/BeamFoundry/rays-echo/pkg/sessions/drivers/memory"
 	. "github.com/BeamFoundry/rays-web-security/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/lang"
@@ -25,6 +26,7 @@ const (
 	sessionInitializedContextKey     = "_rays_echo_session_initialized"
 	sessionDirtyContextKey           = "_rays_echo_session_dirty"
 	sessionSaveErrContextKey         = "_rays_echo_session_save_err"
+	sessionRotateFromContextKey      = "_rays_echo_session_rotate_from"
 )
 
 // ErrSessionStoreNotConfigured is returned by [SessionFromContext] and [GetSession]
@@ -144,18 +146,10 @@ func (this *sessionConfig) Config() SessionMiddlewareConfig {
 	}
 }
 
-func applySessionOptions(sess *sessions.Session, opts *sessions.Options, overrides *SessionOptionOverrides) {
-	if opts != nil {
-		copied := *opts
-		sess.Options = &copied
-		return
-	}
-	if overrides == nil {
-		return
-	}
+func mergeSessionOptionOverrides(base *sessions.Options, overrides *SessionOptionOverrides) sessions.Options {
 	var merged sessions.Options
-	if sess.Options != nil {
-		merged = *sess.Options
+	if base != nil {
+		merged = *base
 	}
 	if overrides.Domain != nil {
 		merged.Domain = *overrides.Domain
@@ -178,7 +172,41 @@ func applySessionOptions(sess *sessions.Session, opts *sessions.Options, overrid
 	if overrides.Partitioned != nil {
 		merged.Partitioned = *overrides.Partitioned
 	}
+	return merged
+}
+
+func storeDefaultOptions(store sessions.Store) *sessions.Options {
+	switch s := store.(type) {
+	case *memory.MemoryStore:
+		return s.Options
+	case *sessions.CookieStore:
+		return s.Options
+	case *sessions.FilesystemStore:
+		return s.Options
+	default:
+		return nil
+	}
+}
+
+func applySessionOptions(sess *sessions.Session, opts *sessions.Options, overrides *SessionOptionOverrides) {
+	if opts != nil {
+		copied := *opts
+		sess.Options = &copied
+		return
+	}
+	if overrides == nil {
+		return
+	}
+	merged := mergeSessionOptionOverrides(sess.Options, overrides)
 	sess.Options = &merged
+}
+
+// IsCookieDecodeError reports whether err is a Gorilla securecookie decode/validation error
+// caused by an untrusted, tampered, or rotated-key client cookie rather than a backend
+// storage read error.
+func IsCookieDecodeError(err error) bool {
+	var scErr interface{ IsDecode() bool }
+	return errors.As(err, &scErr) && scErr.IsDecode()
 }
 
 // SessionFromContext returns the default [*sessions.Session] for the current Echo request
@@ -237,6 +265,46 @@ func MarkSessionDirty(c *echo.Context) {
 	c.Set(sessionSaveErrContextKey, nil)
 }
 
+// MarkSessionRotate records oldID as a predecessor session to retire only after the
+// replacement session is successfully persisted, and marks the session dirty.
+func MarkSessionRotate(c *echo.Context, oldID string) {
+	if oldID != "" {
+		c.Set(sessionRotateFromContextKey, oldID)
+	}
+	MarkSessionDirty(c)
+}
+
+type sessionRotator interface {
+	RotateSave(r *http.Request, w http.ResponseWriter, oldID string, session *sessions.Session) error
+}
+
+type headerOnlyResponseWriter struct {
+	http.ResponseWriter
+	header http.Header
+}
+
+func (w *headerOnlyResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func retireOldSession(r *http.Request, store sessions.Store, name, oldID string, opts *sessions.Options) {
+	if deleter, ok := store.(interface{ Delete(string) }); ok {
+		deleter.Delete(oldID)
+		return
+	}
+	retired := sessions.NewSession(store, name)
+	retired.ID = oldID
+	retired.IsNew = false
+	var delOpts sessions.Options
+	if opts != nil {
+		delOpts = *opts
+	}
+	delOpts.MaxAge = -1
+	retired.Options = &delOpts
+	//nolint:errcheck // Best-effort predecessor retirement after replacement session is persisted.
+	_ = store.Save(r, &headerOnlyResponseWriter{header: http.Header{}}, retired)
+}
+
 // SaveSessionIfDirty persists the default request session if it has been marked dirty.
 // If a previous save attempt in the same request already failed, it returns the retained
 // error without retrying the save.
@@ -252,14 +320,36 @@ func SaveSessionIfDirty(c *echo.Context) error {
 		name = defaultSessionCookieName
 	}
 	sess, err := GetSession(name, c)
-	if err != nil && sess == nil {
+	if err != nil && (sess == nil || !IsCookieDecodeError(err)) {
 		c.Set(sessionSaveErrContextKey, err)
 		return err
 	}
-	if err := sess.Save(c.Request(), c.Response()); err != nil {
-		c.Set(sessionSaveErrContextKey, err)
-		return err
+	if sess.Options != nil {
+		if vErr := memory.ValidateCookieOptions(*sess.Options); vErr != nil {
+			c.Set(sessionSaveErrContextKey, vErr)
+			return vErr
+		}
 	}
+	oldID, _ := c.Get(sessionRotateFromContextKey).(string)
+	store := SessionStoreFromContext(c)
+	var saveErr error
+	if oldID != "" {
+		if rotator, ok := store.(sessionRotator); ok {
+			saveErr = rotator.RotateSave(c.Request(), c.Response(), oldID, sess)
+		} else {
+			saveErr = sess.Save(c.Request(), c.Response())
+			if saveErr == nil {
+				retireOldSession(c.Request(), store, name, oldID, sess.Options)
+			}
+		}
+	} else {
+		saveErr = sess.Save(c.Request(), c.Response())
+	}
+	if saveErr != nil {
+		c.Set(sessionSaveErrContextKey, saveErr)
+		return saveErr
+	}
+	c.Set(sessionRotateFromContextKey, "")
 	c.Set(sessionDirtyContextKey, false)
 	return nil
 }
@@ -270,6 +360,12 @@ func SaveSessionIfDirty(c *echo.Context) error {
 // NOTE: This middleware is marked with [PostAuthorisationFilter]. When used with
 // rays-web-security, embedded instances are skipped and managed automatically by the
 // security filter chain.
+//
+// WARNING: By default, all Echo servers share the primary session store and default
+// cookie name ("sessionid"), allowing a single authenticated session to span multiple
+// listeners when desired. To isolate authentication realms between Echo servers, configure
+// a distinct named store instance (for example, `store: "memory:admin"`) and/or a distinct
+// `cookieName` per server.
 //
 // # Example
 //
@@ -345,6 +441,16 @@ func (this *Session) PostConstruct(parent any) Error {
 	}
 	if customizer, ok := parent.(SessionConfig); ok {
 		customizer.SessionConfig(&cfg)
+	}
+	if cfg.Options != nil {
+		if err := memory.ValidateCookieOptions(*cfg.Options); err != nil {
+			return err
+		}
+	} else if cfg.OptionOverrides != nil {
+		merged := mergeSessionOptionOverrides(storeDefaultOptions(cfg.Store), cfg.OptionOverrides)
+		if err := memory.ValidateCookieOptions(merged); err != nil {
+			return err
+		}
 	}
 	this.cfg = &cfg
 	return nil

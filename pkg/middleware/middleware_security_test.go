@@ -36,6 +36,28 @@ func (failingSessionStore) Save(_ *http.Request, _ http.ResponseWriter, _ *sessi
 	return errors.New("store failure")
 }
 
+type deleterOnlyStore struct {
+	deleted []string
+}
+
+func (s *deleterOnlyStore) Get(r *http.Request, name string) (*sessions.Session, error) {
+	return sessions.GetRegistry(r).Get(s, name)
+}
+
+func (s *deleterOnlyStore) New(_ *http.Request, name string) (*sessions.Session, error) {
+	sess := sessions.NewSession(s, name)
+	sess.Options = &sessions.Options{Path: "/", MaxAge: 3600}
+	return sess, nil
+}
+
+func (s *deleterOnlyStore) Save(_ *http.Request, _ http.ResponseWriter, _ *sessions.Session) error {
+	return nil
+}
+
+func (s *deleterOnlyStore) Delete(id string) {
+	s.deleted = append(s.deleted, id)
+}
+
 type failingSaveStore struct {
 	nilOptions bool
 	saveCalls  int
@@ -486,6 +508,84 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 		AddBeamFor(&sessionParent{})
 		GetContainer().EnableScanning()
 		Expect(GetContainer().Initialize()).To(HaveOccurred())
+
+		// PostConstruct rejects invalid cookie option overrides and invalid full Options across store types.
+		for _, tc := range []struct {
+			store sessions.Store
+			opts  *sessions.Options
+			yaml  map[string]any
+		}{
+			{
+				store: sessions.NewCookieStore([]byte("0123456789abcdef0123456789abcdef")),
+				yaml:  map[string]any{"cookieSameSite": "None", "cookieSecure": false},
+			},
+			{
+				store: sessions.NewFilesystemStore(GinkgoT().TempDir(), []byte("0123456789abcdef0123456789abcdef")),
+				yaml:  map[string]any{"cookiePartitioned": true, "cookieSecure": false},
+			},
+			{
+				store: &deleterOnlyStore{},
+				opts:  &sessions.Options{SameSite: http.SameSiteNoneMode, Secure: false},
+				yaml:  map[string]any{"cookieName": "sid"},
+			},
+		} {
+			GetContainer().Reset()
+			Expect(GetContainer().LoadConfigAt(map[string]any{
+				"primary": "memory",
+				"memory":  map[string]any{"primary": map[string]any{"gcInterval": "0s"}},
+			}, "rays.echo.sessions")).NotTo(HaveOccurred())
+			Expect(GetContainer().LoadConfigAt(map[string]any{
+				"servers": map[string]any{"primary": map[string]any{"session": tc.yaml}},
+			}, "rays.echo")).NotTo(HaveOccurred())
+			AddBeamFor(&sessionParent{customStore: tc.store, opts: tc.opts})
+			GetContainer().EnableScanning()
+			Expect(GetContainer().Initialize()).To(HaveOccurred())
+		}
+
+		// Runtime validation in SaveSessionIfDirty rejects invalid handler-mutated options,
+		// and MarkSessionRotate works with custom Delete(string) stores as well as FilesystemStore.
+		eRuntime := echo.New()
+		delStore := &deleterOnlyStore{}
+		cBadOpts := eRuntime.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
+		cBadOpts.Set("_rays_echo_session_store", delStore)
+		cBadOpts.Set("_rays_echo_session_cookie_name", "sid")
+		sessBadOpts, err := GetSession("sid", cBadOpts)
+		Expect(err).NotTo(HaveOccurred())
+		sessBadOpts.Options.SameSite = http.SameSiteNoneMode
+		sessBadOpts.Options.Secure = false
+		MarkSessionDirty(cBadOpts)
+		Expect(SaveSessionIfDirty(cBadOpts)).To(HaveOccurred())
+
+		cDelRot := eRuntime.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
+		cDelRot.Set("_rays_echo_session_store", delStore)
+		cDelRot.Set("_rays_echo_session_cookie_name", "sid")
+		MarkSessionRotate(cDelRot, "old-custom-id")
+		Expect(SaveSessionIfDirty(cDelRot)).To(Succeed())
+		Expect(delStore.deleted).To(Equal([]string{"old-custom-id"}))
+
+		// MemoryStore uses RotateSave atomically, FilesystemStore uses retireOldSession fallback,
+		// and IsCookieDecodeError distinguishes securecookie decode errors from other errors.
+		rotMemStore := memory.New(memory.MemoryConfig{})
+		defer rotMemStore.Close()
+		cMemRot := eRuntime.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
+		cMemRot.Set("_rays_echo_session_store", rotMemStore)
+		cMemRot.Set("_rays_echo_session_cookie_name", "sid")
+		MarkSessionRotate(cMemRot, "old-mem-id")
+		Expect(SaveSessionIfDirty(cMemRot)).To(Succeed())
+
+		rotFSStore := sessions.NewFilesystemStore(GinkgoT().TempDir(), []byte("0123456789abcdef0123456789abcdef"))
+		cFSRot := eRuntime.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
+		cFSRot.Set("_rays_echo_session_store", rotFSStore)
+		cFSRot.Set("_rays_echo_session_cookie_name", "sid")
+		MarkSessionRotate(cFSRot, "old-fs-id")
+		Expect(SaveSessionIfDirty(cFSRot)).To(Succeed())
+
+		cookieStore := sessions.NewCookieStore([]byte("0123456789abcdef0123456789abcdef"))
+		reqCorrupt := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqCorrupt.AddCookie(&http.Cookie{Name: "sid", Value: "corrupt"})
+		_, decodeErr := cookieStore.Get(reqCorrupt, "sid")
+		Expect(IsCookieDecodeError(decodeErr)).To(BeTrue())
+		Expect(IsCookieDecodeError(errors.New("io error"))).To(BeFalse())
 	})
 
 	It("configures and runs Csrf middleware with all customizers", func() {

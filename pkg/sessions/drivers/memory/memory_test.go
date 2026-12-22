@@ -294,6 +294,76 @@ var _ = Describe("Memory Session Store", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sessAfter.IsNew).To(BeTrue())
 
+		// Session entries are bound to the cookie name that saved them.
+		reqBind := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		sessA2, err := store.Get(reqBind, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		sessA2.Values["secret"] = "only-for-a"
+		recA2 := httptest.NewRecorder()
+		Expect(store.Save(reqBind, recA2, sessA2)).NotTo(HaveOccurred())
+		cookieA := recA2.Result().Cookies()[0]
+
+		reqCross := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqCross.AddCookie(&http.Cookie{Name: "cookie_b", Value: cookieA.Value})
+		sessB, err := store.Get(reqCross, "cookie_b")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sessB.IsNew).To(BeTrue())
+		Expect(sessB.Values).To(BeEmpty())
+
+		// RotateSave: failed encoding preserves the predecessor entry; successful rotation atomically swaps.
+		reqRotFail := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		sessRotFail, err := store.Get(reqRotFail, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		sessRotFail.Values["bad"] = func() {}
+		Expect(store.RotateSave(reqRotFail, httptest.NewRecorder(), cookieA.Value, sessRotFail)).To(HaveOccurred())
+		// Predecessor entry is still alive after failed RotateSave.
+		reqCheckAlive := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqCheckAlive.AddCookie(cookieA)
+		sessAlive, err := store.Get(reqCheckAlive, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sessAlive.IsNew).To(BeFalse())
+		Expect(sessAlive.Values["secret"]).To(Equal("only-for-a"))
+
+		// Successful RotateSave atomically retires cookieA and saves replacement.
+		reqRotOK := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		sessRotOK, err := store.Get(reqRotOK, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		sessRotOK.Values["secret"] = "rotated"
+		recRotOK := httptest.NewRecorder()
+		Expect(store.RotateSave(reqRotOK, recRotOK, cookieA.Value, sessRotOK)).NotTo(HaveOccurred())
+		cookieRot := recRotOK.Result().Cookies()[0]
+		Expect(cookieRot.Value).NotTo(Equal(cookieA.Value))
+
+		reqOldCheck := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqOldCheck.AddCookie(cookieA)
+		sessOldCheck, err := store.Get(reqOldCheck, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sessOldCheck.IsNew).To(BeTrue())
+
+		// RotateSave with MaxAge < 0 deletes rotateFromID too.
+		reqRotDel := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		sessRotDel, err := store.Get(reqRotDel, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		sessRotDel.Options.MaxAge = -1
+		Expect(store.RotateSave(reqRotDel, httptest.NewRecorder(), cookieRot.Value, sessRotDel)).NotTo(HaveOccurred())
+		reqRotGone := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqRotGone.AddCookie(cookieRot)
+		sessRotGone, err := store.Get(reqRotGone, "cookie_a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sessRotGone.IsNew).To(BeTrue())
+
+		// Saving a previously loaded session after its TTL expired deletes the expired entry and returns ErrSessionInvalidated.
+		shortStore := memory.New(memory.MemoryConfig{GCInterval: 0, Options: sessions.Options{Path: "/", MaxAge: 1}})
+		defer shortStore.Close()
+		reqExp := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		sessExp, err := shortStore.Get(reqExp, "sid")
+		Expect(err).NotTo(HaveOccurred())
+		sessExp.Values["k"] = "v"
+		recExp := httptest.NewRecorder()
+		Expect(shortStore.Save(reqExp, recExp, sessExp)).NotTo(HaveOccurred())
+		time.Sleep(1100 * time.Millisecond)
+		Expect(shortStore.Save(reqExp, httptest.NewRecorder(), sessExp)).To(MatchError(memory.ErrSessionInvalidated))
+
 		// Invalid cookie options rejected by MemoryAutoConfig.
 		Expect(GetContainer().LoadConfigAt(map[string]any{
 			"primary": "memory",

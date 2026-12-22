@@ -119,9 +119,9 @@ func (this *EchoSecurityHandler) sessionForWrite() (*sessions.Session, bool) {
 		return nil, false
 	}
 	sess, err := SessionFromContext(this.ctx)
-	if err != nil && sess == nil {
-		// Unrecoverable store error: mark dirty so pre-commit persistence surfaces the failure
-		// instead of silently completing authentication/logout.
+	if err != nil && (sess == nil || !IsCookieDecodeError(err)) {
+		// Unrecoverable store read error (e.g. filesystem I/O failure): mark dirty so
+		// pre-commit persistence surfaces the failure instead of overwriting stored state.
 		MarkSessionDirty(this.ctx)
 		return nil, false
 	}
@@ -131,7 +131,7 @@ func (this *EchoSecurityHandler) sessionForWrite() (*sessions.Session, bool) {
 // SessionValue implements [SecurityHandler].
 func (this *EchoSecurityHandler) SessionValue(key string) any {
 	sess, err := SessionFromContext(this.ctx)
-	if err != nil && sess == nil {
+	if err != nil && (sess == nil || !IsCookieDecodeError(err)) {
 		return nil
 	}
 	return sess.Values[key]
@@ -148,20 +148,18 @@ func (this *EchoSecurityHandler) SetSessionValue(key string, obj any) {
 }
 
 // SessionRefresh implements [SecurityHandler], regenerating the session ID while preserving
-// existing session values to prevent session fixation attacks.
+// existing session values to prevent session fixation attacks. Predecessor retirement is
+// deferred until the replacement session is persisted so serialization failures cannot drop
+// the existing session.
 func (this *EchoSecurityHandler) SessionRefresh() {
 	sess, ok := this.sessionForWrite()
 	if !ok {
 		return
 	}
-	if sess.ID != "" {
-		if deleter, ok := SessionStoreFromContext(this.ctx).(interface{ Delete(string) }); ok {
-			deleter.Delete(sess.ID)
-		}
-	}
+	oldID := sess.ID
 	sess.ID = ""
 	sess.IsNew = true
-	MarkSessionDirty(this.ctx)
+	MarkSessionRotate(this.ctx, oldID)
 }
 
 // SessionReset implements [SecurityHandler], clearing all session values and expiring the cookie.

@@ -154,7 +154,7 @@ Optional OpenTelemetry tracing & metrics live in the `pkg/middleware/extras/otel
 
 ## Sessions, HTML Templates, Validation & Security
 
-- **Sessions (`pkg/sessions`)**: Powered by `github.com/gorilla/sessions` with configurable `memory` (default, no encryption keys), `cookie`, and `filesystem` drivers.
+- **Sessions (`pkg/sessions`)**: Powered by `github.com/gorilla/sessions` with configurable `memory` (default, no encryption keys), `cookie`, and `filesystem` drivers. Note that all Echo servers share the primary session store by default (enabling shared authentication across listeners); configure distinct named store instances or `cookieName` values per server if you need isolated authentication realms. Note also that stateless `cookie` sessions cannot revoke previously copied cookies server-side on logout.
 - **HTML Templates (`pkg/template/html`)**: Echo v5 `echo.Renderer` supporting Go `{{block}}`/`{{define}}`/`{{template}}` layouts, nested layouts, partials, `EchoTemplateFS` (`embed.FS`), `html.TemplateConfig`, and automatic `rays/pkg/web.FuncMapper` (`LocaleFuncMap`) discovery.
 - **Validation**: Ships with a fallback `go-playground/validator/v10` `echo.Validator` per server that automatically yields to `rays/pkg/i18n.MessageSourceValidator`, per-server `EchoServer` validator Beams, or explicit `EchoConfig` overrides.
 - **Security (`rays-web-security`)**: Automatic `SecurityEngine` registration when Echo is active, CSRF + Gorilla session integration, `PreAuthenticationFilter` (`BasicAuth`, `KeyAuth`) and `PostAuthorisationFilter` (`Session`, `Csrf`) deduplication, and `EchoServer` isolation for multi-framework projects.

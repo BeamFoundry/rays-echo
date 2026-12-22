@@ -23,6 +23,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+type rateLimiterDefaultParent struct {
+	Component
+	RateLimiter
+}
+
 type requestLoggerDefaultParent struct {
 	Component
 	RequestLogger
@@ -777,5 +782,23 @@ var _ = Describe("Built-In Echo Middlewares", func() {
 		Expect(logged).To(HaveKey("query_params"))
 		Expect(logged).To(HaveKey("form_values"))
 		Expect(logged).To(HaveKey("error"))
+	})
+
+	It("rejects zero RateLimiter rate when no custom store is provided", func() {
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"servers": map[string]any{
+				"primary": map[string]any{
+					"rateLimiter": map[string]any{
+						"rate":      0,
+						"burst":     0,
+						"expiresIn": "1m",
+					},
+				},
+			},
+		}, "rays.echo")).NotTo(HaveOccurred())
+
+		AddBeamFor(&rateLimiterDefaultParent{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(MatchError(ContainSubstring("InvalidRateLimiterConfig")))
 	})
 })

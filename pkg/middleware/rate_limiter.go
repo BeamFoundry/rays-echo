@@ -95,18 +95,18 @@ type rateLimiterConfig struct {
 var _, _ = any(&EchoMwConfig[rateLimiterConfig]{}).(Stereotype)
 
 func (this *rateLimiterConfig) Config() echomw.RateLimiterConfig {
-	memCfg := echomw.DefaultRateLimiterMemoryStoreConfig
-	if this.rateLimiter.rate > 0 {
-		memCfg.Rate = this.rateLimiter.rate
-	}
-	if this.rateLimiter.burst > 0 {
-		memCfg.Burst = this.rateLimiter.burst
-	}
-	if this.rateLimiter.expiresIn > 0 {
-		memCfg.ExpiresIn = this.rateLimiter.expiresIn
-	}
 	config := echomw.DefaultRateLimiterConfig
-	config.Store = echomw.NewRateLimiterMemoryStoreWithConfig(memCfg)
+	if this.rateLimiter.rate > 0 {
+		memCfg := echomw.DefaultRateLimiterMemoryStoreConfig
+		memCfg.Rate = this.rateLimiter.rate
+		if this.rateLimiter.burst > 0 {
+			memCfg.Burst = this.rateLimiter.burst
+		}
+		if this.rateLimiter.expiresIn > 0 {
+			memCfg.ExpiresIn = this.rateLimiter.expiresIn
+		}
+		config.Store = echomw.NewRateLimiterMemoryStoreWithConfig(memCfg)
+	}
 	return config
 }
 
@@ -178,6 +178,9 @@ func (this *RateLimiter) PostConstruct(parent any) Error {
 	}
 	if customizer, ok := parent.(RateLimiterConfig); ok {
 		customizer.RateLimiterConfig(this.cfg)
+	}
+	if this.cfg.Store == nil {
+		return NewError("InvalidRateLimiterConfig", "rateLimiter rate must be positive or a custom RateLimiterStore must be provided")
 	}
 	return nil
 }

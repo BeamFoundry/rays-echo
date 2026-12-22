@@ -32,6 +32,11 @@ type unknownServerParent struct {
 	Server `Name:"unknown"`
 }
 
+type addressOnlyServerParent struct {
+	Component
+	Server `Name:"addressOnly"`
+}
+
 var _ = Describe("EchoMwConfig", func() {
 	It("resolves primary, named server, and fallback configurations", func() {
 		Expect(GetContainer().LoadConfigAt(map[string]any{
@@ -41,6 +46,9 @@ var _ = Describe("EchoMwConfig", func() {
 				},
 				"secondary": map[string]any{
 					"sample": map[string]any{"name": "from-secondary"},
+				},
+				"addressOnly": map[string]any{
+					"address": ":1324",
 				},
 			},
 		}, "rays.echo")).NotTo(HaveOccurred())
@@ -53,5 +61,6 @@ var _ = Describe("EchoMwConfig", func() {
 		Expect(cfg.GetConfig(&unannotatedParent{}).sample.name).To(Equal("from-primary"))
 		Expect(cfg.GetConfig(&secondaryParent{}).sample.name).To(Equal("from-secondary"))
 		Expect(cfg.GetConfig(&unknownServerParent{}).sample.name).To(Equal("from-primary"))
+		Expect(cfg.GetConfig(&addressOnlyServerParent{}).sample.name).To(Equal("from-primary"))
 	})
 })

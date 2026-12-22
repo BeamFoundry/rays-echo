@@ -132,6 +132,7 @@ Methodless controllers with a `RequestMapping` `Path` and middlewares scope thei
   - **`cookie`**: Gorilla `CookieStore` (`keyPairs`, `CookieStoreConfigOverride`).
   - **`filesystem`**: Gorilla `FilesystemStore` (`path`, `maxLength`, `keyPairs`, `FilesystemStoreConfigOverride`).
 - Driver selection is configured via `rays.echo.sessions.primary` and per-server `rays.echo.servers.<name>.session.store` (`"default"`, `"<driver>"`, `"<driver>:<instance>"`).
+- **Multi-Server & Revocation Notes**: By default, multiple Echo servers share the primary session store and `"sessionid"` cookie name (intentionally allowing shared authentication across listeners); configure distinct named store instances and/or `cookieName` values per server when isolated authentication realms are needed. Stateless `cookie` sessions cannot revoke previously copied cookies server-side on logout.
 
 ### Middlewares (`pkg/middleware`, `pkg/middleware/extras/otel`)
 
