@@ -212,6 +212,15 @@ type EchoPreHandler interface {
 	PreRouting()
 }
 
+// EchoPostSecurityHandler is an optional marker interface that a terminal [EchoHandler]
+// (such as Proxy or Static) may implement to indicate that when embedded on an
+// [EchoPathFilter], it must be registered after the rays-web-security filter chain so
+// protected paths are authorized before the middleware can answer or forward requests.
+type EchoPostSecurityHandler interface {
+	EchoHandler
+	PostSecurity()
+}
+
 // EchoFilterHandler is the interface describing a standard net/http middleware function that
 // wraps an [http.Handler] and is adapted into Echo via [echo.WrapMiddleware].
 //

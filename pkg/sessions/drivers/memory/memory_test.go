@@ -272,6 +272,28 @@ var _ = Describe("Memory Session Store", func() {
 		sessBad.Values["fn"] = func() {}
 		Expect(store.Save(req, httptest.NewRecorder(), sessBad)).To(HaveOccurred())
 
+		// Saving a session snapshot whose entry was deleted (logout/rotation) must be rejected
+		// instead of resurrecting the retired session ID.
+		reqA := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqA.AddCookie(cookie)
+		sessA, err := store.Get(reqA, "sid")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sessA.IsNew).To(BeFalse())
+
+		// Concurrent logout deletes the entry.
+		store.Delete(sessA.ID)
+
+		// Stale request attempts to save the retired session -> rejected with ErrSessionInvalidated.
+		sessA.Values["stale"] = true
+		Expect(store.Save(reqA, httptest.NewRecorder(), sessA)).To(MatchError(memory.ErrSessionInvalidated))
+
+		// Subsequent lookup still sees a fresh session (entry was not resurrected).
+		reqAfter := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		reqAfter.AddCookie(cookie)
+		sessAfter, err := store.Get(reqAfter, "sid")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sessAfter.IsNew).To(BeTrue())
+
 		// Invalid cookie options rejected by MemoryAutoConfig.
 		Expect(GetContainer().LoadConfigAt(map[string]any{
 			"primary": "memory",

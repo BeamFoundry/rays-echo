@@ -65,13 +65,18 @@ var _ = Describe("SessionStoreProvider", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(emptyStore).To(BeIdenticalTo(defaultStore))
 
-		// Driver without instance resolves "primary" and caches it.
+		// Driver aliases for the configured primary driver reuse the injected primary store.
 		mem1, err := provider.Provide("memory")
 		Expect(err).NotTo(HaveOccurred())
 		mem2, err := provider.Provide("memory:primary")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(mem1).To(BeAssignableToTypeOf(&memory.MemoryStore{}))
-		Expect(mem2).To(BeIdenticalTo(mem1))
+		Expect(mem1).To(BeIdenticalTo(defaultStore))
+		Expect(mem2).To(BeIdenticalTo(defaultStore))
+
+		// Distinct instance name allocates its own store instance.
+		memSec, err := provider.Provide("memory:secondary")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(memSec).NotTo(BeIdenticalTo(defaultStore))
 
 		// Cookie and filesystem drivers resolve cleanly (including unknown instance fallback).
 		cookieStore, err := provider.Provide("cookie:secondary")

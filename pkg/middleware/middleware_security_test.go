@@ -117,6 +117,8 @@ func (this *csrfParent) CsrfErrorHandler() func(*echo.Context, error) error {
 
 func (this *csrfParent) CsrfConfig(cfg *echomw.CSRFConfig) {
 	cfg.CookieName = "_custom_csrf"
+	// Clearing ContextKey must normalize back to Echo's default "csrf".
+	cfg.ContextKey = ""
 }
 
 type basicAuthDefaultParent struct {
@@ -312,6 +314,27 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 		Expect(cookies[0].Secure).To(BeTrue())
 		Expect(cookies[0].HttpOnly).To(BeTrue())
 
+		// Reissuing an existing session (IsNew == false) must still preserve server-level cookie overrides.
+		e.GET("/reissue", func(c *echo.Context) error {
+			sess, err := SessionFromContext(c)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sess.IsNew).To(BeFalse())
+			Expect(sess.Options.Path).To(Equal("/only-path"))
+			Expect(sess.Options.Secure).To(BeTrue())
+			sess.Values["k"] = "v2"
+			MarkSessionDirty(c)
+			return c.String(http.StatusOK, "reissued")
+		})
+		reqReissue := httptest.NewRequest(http.MethodGet, "/reissue", http.NoBody)
+		reqReissue.AddCookie(cookies[0])
+		recReissue := httptest.NewRecorder()
+		e.ServeHTTP(recReissue, reqReissue)
+		Expect(recReissue.Code).To(Equal(http.StatusOK))
+		reissuedCookies := recReissue.Result().Cookies()
+		Expect(reissuedCookies).To(HaveLen(1))
+		Expect(reissuedCookies[0].Path).To(Equal("/only-path"))
+		Expect(reissuedCookies[0].Secure).To(BeTrue())
+
 		// Test explicit programmatic Options override + Save failure handling (OnSaveError, default logger, pre-commit return, GetSession error).
 		GetContainer().Reset()
 		Expect(GetContainer().LoadConfigAt(map[string]any{
@@ -344,6 +367,14 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 
 		pSave := GetBeamScopedInstance[*sessionParent]()
 		eSave := echo.New()
+		var returnedMiddlewareErr error
+		eSave.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				err := next(c)
+				returnedMiddlewareErr = err
+				return err
+			}
+		})
 		eSave.Use(pSave.Handler())
 		eSave.GET("/commit-fail", func(c *echo.Context) error {
 			sess, err := SessionFromContext(c)
@@ -368,6 +399,7 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 		recCommit := httptest.NewRecorder()
 		eSave.ServeHTTP(recCommit, httptest.NewRequest(http.MethodGet, "/commit-fail", http.NoBody))
 		Expect(observedErr).To(MatchError(ContainSubstring("save io failure")))
+		Expect(returnedMiddlewareErr).To(MatchError(ContainSubstring("save io failure")))
 		Expect(saveStore.saveCalls).To(Equal(1))
 
 		recPre := httptest.NewRecorder()
@@ -423,6 +455,9 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 		sDefault, err := GetSession("sid", cDefault)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sDefault.Options.Path).To(Equal("/"))
+		// SaveSessionIfDirty defaults empty cookie name to "sessionid".
+		MarkSessionDirty(cDefault)
+		Expect(SaveSessionIfDirty(cDefault)).To(Succeed())
 
 		cExplicit := eLog.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
 		cExplicit.Set("_rays_echo_session_store", memStore)
@@ -461,7 +496,7 @@ var _ = Describe("Security-Integrated Echo Middlewares", func() {
 					"csrf": map[string]any{
 						"tokenLength":    32,
 						"tokenLookup":    "header:X-CSRF-Token",
-						"contextKey":     "csrf",
+						"contextKey":     "custom_csrf",
 						"cookieName":     "_csrf",
 						"cookieDomain":   "",
 						"cookiePath":     "/",

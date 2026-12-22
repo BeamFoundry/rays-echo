@@ -18,14 +18,23 @@ type sessionStoreInstance struct {
 	Instance string
 }
 
+// SessionPrimaryProperties binds the `rays.echo.sessions.primary` driver name.
+type SessionPrimaryProperties struct {
+	ConfigurationProperties `Name:"rays.echo.sessions"`
+	primary                 string
+}
+
+var _, _ = any(&SessionPrimaryProperties{}).(Stereotype)
+
 // SessionStoreProviderService discovers [SessionStoreEngine] drivers registered in the
 // container and resolves store identifiers of the form "", "default", "<driver>", or
 // "<driver>:<instance>".
 type SessionStoreProviderService struct {
 	Service
 	//
-	primary   sessions.Store                `@:"Inject"`
-	providers map[string]SessionStoreEngine `@:"Inject"`
+	primary    sessions.Store                `@:"Inject"`
+	primaryCfg *SessionPrimaryProperties     `@:"Inject"`
+	providers  map[string]SessionStoreEngine `@:"Inject"`
 	//
 	cache map[sessionStoreInstance]sessions.Store
 	mu    *sync.Mutex
@@ -33,6 +42,7 @@ type SessionStoreProviderService struct {
 
 var (
 	_    SessionStoreProvider = &SessionStoreProviderService{}
+	_    BeamPostConstruct    = &SessionStoreProviderService{}
 	_, _                      = any(&SessionStoreProviderService{}).(Stereotype)
 )
 
@@ -41,6 +51,19 @@ func (this SessionStoreProviderService) New() *SessionStoreProviderService {
 	this.cache = map[sessionStoreInstance]sessions.Store{}
 	this.mu = &sync.Mutex{}
 	return &this
+}
+
+// PostConstruct implements [BeamPostConstruct], seeding the cache so explicit aliases
+// for the configured primary driver (e.g. "memory" or "memory:primary") reuse the
+// injected primary store instead of creating a duplicate instance.
+func (this *SessionStoreProviderService) PostConstruct() Error {
+	if this.primaryCfg.primary != "" {
+		this.cache[sessionStoreInstance{
+			Provider: this.primaryCfg.primary,
+			Instance: "primary",
+		}] = this.primary
+	}
+	return nil
 }
 
 // Provide resolves a [sessions.Store] by name:

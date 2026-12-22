@@ -3,10 +3,13 @@ package controllers_test
 import (
 	"context"
 	"crypto/tls"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
@@ -26,12 +29,12 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-type headerMw struct {
+type HeaderMw struct {
 	key string
 	val string
 }
 
-func (m *headerMw) Handler() echo.MiddlewareFunc {
+func (m *HeaderMw) Handler() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			k := m.key
@@ -48,9 +51,9 @@ func (m *headerMw) Handler() echo.MiddlewareFunc {
 	}
 }
 
-type secondHeaderMw struct{}
+type SecondHeaderMw struct{}
 
-func (m *secondHeaderMw) Handler() echo.MiddlewareFunc {
+func (m *SecondHeaderMw) Handler() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			c.Response().Header().Set("X-Second-Mw", "2")
@@ -85,11 +88,11 @@ func (m *preRouteMw) Handler() echo.MiddlewareFunc {
 
 type txCtxKey struct{}
 
-type preTxMw struct{}
+type PreTxMw struct{}
 
-func (m *preTxMw) PreTxBinding() {}
+func (m *PreTxMw) PreTxBinding() {}
 
-func (m *preTxMw) Handler() echo.MiddlewareFunc {
+func (m *PreTxMw) Handler() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			ctx := context.WithValue(c.Request().Context(), txCtxKey{}, "enriched")
@@ -109,7 +112,7 @@ type globalPreAndUseFilter struct {
 type rootPrefixPathFilter struct {
 	EchoPathFilter
 	RequestMapping `Path:"/"`
-	headerMw
+	HeaderMw
 }
 
 type valueHTTPHandler struct{}
@@ -156,20 +159,42 @@ type emptyPathFilter struct {
 type invalidMethodPathFilter struct {
 	EchoPathFilter
 	RequestMapping `Path:"/bad-filter" Method:"BOGUS"`
-	headerMw
+	HeaderMw
+}
+
+type scopedMethodHeaderMw struct{}
+
+func (m *scopedMethodHeaderMw) Handler() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			c.Response().Header().Set("X-Scoped-Method-Mw", "post-only")
+			return next(c)
+		}
+	}
+}
+
+type methodlessHeaderMw struct{}
+
+func (m *methodlessHeaderMw) Handler() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			c.Response().Header().Set("X-Methodless-Mw", "plain")
+			return next(c)
+		}
+	}
 }
 
 type methodScopedPathFilter struct {
+	scopedMethodHeaderMw
 	EchoPathFilter
 	RequestMapping `Path:"/scoped" Method:"POST"`
-	headerMw
 }
 
 //nolint:govet // Test fixture struct embedding order matters for middleware registration.
 type allMethodsController struct {
 	EchoController
 	RequestMapping `Path:"/all"`
-	headerMw
+	HeaderMw
 	netHTTPFilterMw
 	txMgr TransactionManager `@:"Inject"`
 }
@@ -178,8 +203,8 @@ func (this *allMethodsController) Canonical(
 	//nolint:govet // Anonymous annotation struct field order defines middleware order.
 	_ struct {
 		RequestMapping `Path:"/canonical" Method:"GET"`
-		preTxMw
-		secondHeaderMw
+		PreTxMw
+		SecondHeaderMw
 	},
 	c *echo.Context,
 ) error {
@@ -190,7 +215,7 @@ func (this *allMethodsController) Canonical(
 func (this *allMethodsController) CanonicalVoid(
 	_ struct {
 		RequestMapping `Path:"/void" Method:"GET"`
-		headerMw
+		HeaderMw
 	},
 	c *echo.Context,
 ) {
@@ -325,9 +350,9 @@ func (this *emptyPathTagController) Hit(
 }
 
 type methodlessPlainController struct {
+	methodlessHeaderMw
 	EchoController
 	RequestMapping `Path:"/plain-mid"`
-	headerMw
 }
 
 type undefinedServerController struct {
@@ -419,28 +444,126 @@ func (this *liveServerController) Ping(c *echo.Context) error {
 
 type liveStartCustomizer struct {
 	Component
+	addrCh chan string
+}
+
+func (this *liveStartCustomizer) PostConstruct() Error {
+	this.addrCh = make(chan string, 1)
+	return nil
 }
 
 func (this *liveStartCustomizer) EchoStartConfig(cfg *echo.StartConfig) {
 	cfg.HideBanner = true
 	cfg.HidePort = true
+	cfg.ListenerAddrFunc = func(addr net.Addr) {
+		this.addrCh <- addr.String()
+	}
+}
+
+type FailingMethodAnnotationMw struct{}
+
+func (FailingMethodAnnotationMw) PostConstruct(_ any) Error {
+	return NewError("MethodInitErr", "method annotation init failed")
+}
+
+func (FailingMethodAnnotationMw) Handler() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc { return next }
+}
+
+type failingMethodAnnotationController struct {
+	EchoController
+	RequestMapping `Path:"/fail-ann"`
+}
+
+func (this *failingMethodAnnotationController) Broken(
+	_ struct {
+		FailingMethodAnnotationMw
+		RequestMapping `Path:"/hit" Method:"GET"`
+	},
+	c *echo.Context,
+) error {
+	return c.NoContent(http.StatusOK)
+}
+
+type embeddedValueType struct{}
+
+func (embeddedValueType) PromotedValue(_ *echo.Context) error { return nil }
+
+type valueReceiverController struct {
+	embeddedValueType
+	EchoController
+	RequestMapping `Path:"/valrecv"`
+}
+
+func (valueReceiverController) ValuePing(
+	_ struct {
+		RequestMapping `Path:"/ping" Method:"GET"`
+	},
+	c *echo.Context,
+) error {
+	return c.String(http.StatusOK, "val-pong")
+}
+
+type terminalPostSecMw struct {
+	body string
+}
+
+func (m *terminalPostSecMw) PostSecurity() {}
+
+func (m *terminalPostSecMw) Handler() echo.MiddlewareFunc {
+	body := m.body
+	if body == "" {
+		body = "terminal"
+	}
+	return func(_ echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			return c.String(http.StatusOK, body)
+		}
+	}
+}
+
+type globalPostSecFilter struct {
+	EchoPathFilter
+	terminalPostSecMw
+}
+
+type scopedPostSecFilter struct {
+	EchoPathFilter
+	RequestMapping `Path:"/protected"`
+	terminalPostSecMw
+}
+
+type denyProtectedSecConfig struct {
+	Configuration
+}
+
+func (this *denyProtectedSecConfig) HttpSecurity(
+	_ struct {
+		EchoServer
+	},
+) *HttpSecurity {
+	return (&HttpSecurityBuilder{}).
+		AuthorizedHTTPRequests().
+		Paths("/protected/**").DenyAll().
+		And().AnyRequest().PermitAll().
+		Build()
 }
 
 type overrideScopeController struct {
 	EchoController
 	RequestMapping `Path:"/override"`
-	headerMw
+	HeaderMw
 }
 
 func (this *overrideScopeController) PostConstruct() Error {
-	this.headerMw = headerMw{key: "X-Scoped-Override", val: "ctrl"}
+	this.HeaderMw = HeaderMw{key: "X-Scoped-Override", val: "ctrl"}
 	return nil
 }
 
 func (this *overrideScopeController) Overridden(
 	_ struct {
 		RequestMapping `Path:"/custom" Method:"GET"`
-		headerMw
+		HeaderMw
 	},
 	c *echo.Context,
 ) error {
@@ -574,17 +697,18 @@ var _ = Describe("Echo Controllers, Path Filters & Lifecycle", func() {
 		recPost := httptest.NewRecorder()
 		app.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/scoped/hit", http.NoBody))
 		Expect(recPost.Code).To(Equal(http.StatusOK))
-		Expect(recPost.Header().Get("X-Header-Mw")).To(Equal("1"))
+		Expect(recPost.Header().Get("X-Scoped-Method-Mw")).To(Equal("post-only"))
 
-		// Non-POST request is skipped by methodScopedPathFilter (rootPrefixPathFilter still sets header).
+		// Non-POST request is skipped by methodScopedPathFilter (header must be absent).
 		recGet := httptest.NewRecorder()
 		app.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/scoped/hit", http.NoBody))
 		Expect(recGet.Code).To(Equal(http.StatusMethodNotAllowed))
+		Expect(recGet.Header().Get("X-Scoped-Method-Mw")).To(BeEmpty())
 
-		// Methodless plain controller applies headerMw to /plain-mid prefix.
+		// Methodless plain controller applies its distinct middleware to /plain-mid prefix.
 		recPlain := httptest.NewRecorder()
 		app.ServeHTTP(recPlain, httptest.NewRequest(http.MethodGet, "/plain-mid/anything", http.NoBody))
-		Expect(recPlain.Header().Get("X-Header-Mw")).To(Equal("1"))
+		Expect(recPlain.Header().Get("X-Methodless-Mw")).To(Equal("plain"))
 
 		// Root prefix path filter test (matchPathPrefix "/").
 		recRoot := httptest.NewRecorder()
@@ -664,10 +788,77 @@ var _ = Describe("Echo Controllers, Path Filters & Lifecycle", func() {
 		Expect(GetContainer().Initialize()).To(Succeed())
 
 		provider := GetBeamScopedInstance[*controllers.DefaultEchoAppProvider]()
+		liveCust := GetBeamScopedInstance[*liveStartCustomizer]()
 		var wg sync.WaitGroup
+		var shutdownOnce sync.Once
+		stopServer := func() {
+			shutdownOnce.Do(func() {
+				Expect(provider.Shutdown()).To(Succeed())
+				wg.Wait()
+			})
+		}
+		DeferCleanup(stopServer)
 		provider.Run(&wg)
-		Expect(provider.Shutdown()).To(Succeed())
-		wg.Wait()
+
+		var addr string
+		Eventually(liveCust.addrCh, 5*time.Second).Should(Receive(&addr))
+
+		httpClient := &http.Client{Timeout: 5 * time.Second}
+		resp, reqErr := httpClient.Get("http://" + addr + "/live")
+		Expect(reqErr).NotTo(HaveOccurred())
+		defer func() {
+			Expect(resp.Body.Close()).To(Succeed())
+		}()
+		body, readErr := io.ReadAll(resp.Body)
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		Expect(string(body)).To(Equal("live"))
+
+		stopServer()
+	})
+
+	It("supports value-receiver endpoints, propagates method annotation injection errors, and runs EchoPostSecurityHandler after HttpSecurity", func() {
+		// Value-receiver endpoint method is discovered while promoted value methods are skipped.
+		AddBeamFor(&valueReceiverController{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+
+		provider := GetBeamScopedInstance[EchoAppProvider]()
+		app, err := provider.Provide(reflect.TypeFor[*valueReceiverController]())
+		Expect(err).NotTo(HaveOccurred())
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/valrecv/ping", http.NoBody))
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Body.String()).To(Equal("val-pong"))
+
+		// Method annotation injection failure aborts controller registration.
+		GetContainer().Reset()
+		AddBeamFor(&failingMethodAnnotationController{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(MatchError(ContainSubstring("method annotation init failed")))
+
+		// Terminal EchoPostSecurityHandler filters (global & path-scoped) run AFTER HttpSecurity.
+		GetContainer().Reset()
+		AddBeamFor(&denyProtectedSecConfig{})
+		AddBeamFor(&scopedPostSecFilter{})
+		AddBeamFor(&globalPostSecFilter{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+
+		provider = GetBeamScopedInstance[EchoAppProvider]()
+		secApp, err := provider.Provide(nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Denied path must be blocked by HttpSecurity (401) before scopedPostSecFilter can answer 200.
+		recDenied := httptest.NewRecorder()
+		secApp.ServeHTTP(recDenied, httptest.NewRequest(http.MethodGet, "/protected/secret", http.NoBody))
+		Expect(recDenied.Code).To(Equal(http.StatusUnauthorized))
+
+		// Permitted path passes HttpSecurity and reaches globalPostSecFilter.
+		recAllowed := httptest.NewRecorder()
+		secApp.ServeHTTP(recAllowed, httptest.NewRequest(http.MethodGet, "/public", http.NoBody))
+		Expect(recAllowed.Code).To(Equal(http.StatusOK))
+		Expect(recAllowed.Body.String()).To(Equal("terminal"))
 	})
 
 	It("limits method middleware overrides to the overriding endpoint and runs scoped EchoPreHandler via Pre", func() {

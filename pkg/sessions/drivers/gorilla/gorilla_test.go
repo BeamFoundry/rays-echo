@@ -184,5 +184,33 @@ var _ = Describe("Gorilla Session Store Drivers", func() {
 		}, "rays.echo.sessions")).NotTo(HaveOccurred())
 		GetContainer().EnableScanning()
 		Expect(GetContainer().Initialize()).To(HaveOccurred())
+
+		// Negative maxLength is rejected, while maxLength: 0 (unlimited) is accepted.
+		GetContainer().Reset()
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"primary": "filesystem",
+			"filesystem": map[string]any{
+				"primary": map[string]any{
+					"keyPairs":  []any{"0123456789abcdef0123456789abcdef"},
+					"maxLength": -1,
+				},
+			},
+		}, "rays.echo.sessions")).NotTo(HaveOccurred())
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(HaveOccurred())
+
+		GetContainer().Reset()
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"primary": "filesystem",
+			"filesystem": map[string]any{
+				"primary": map[string]any{
+					"path":      GinkgoT().TempDir(),
+					"keyPairs":  []any{"0123456789abcdef0123456789abcdef"},
+					"maxLength": 0,
+				},
+			},
+		}, "rays.echo.sessions")).NotTo(HaveOccurred())
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
 	})
 })

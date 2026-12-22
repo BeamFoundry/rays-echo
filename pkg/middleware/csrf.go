@@ -194,6 +194,9 @@ func (this *Csrf) PostConstruct(parent any) Error {
 	if customizer, ok := parent.(CsrfConfig); ok {
 		customizer.CsrfConfig(this.cfg)
 	}
+	if this.cfg.ContextKey == "" {
+		this.cfg.ContextKey = "csrf"
+	}
 	return nil
 }
 

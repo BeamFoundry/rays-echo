@@ -114,10 +114,11 @@ func (this *DefaultEchoAppProvider) Provide(controllerType reflect.Type) (*echo.
 }
 
 type embeddedMiddleware struct {
-	fieldType reflect.Type
-	handler   echo.MiddlewareFunc
-	preRoute  bool
-	preTx     bool
+	fieldType    reflect.Type
+	handler      echo.MiddlewareFunc
+	preRoute     bool
+	preTx        bool
+	postSecurity bool
 }
 
 func isSecurityEventFilter(mw embeddedMiddleware) bool {
@@ -142,11 +143,13 @@ func collectInstanceMiddlewares(instance reflect.Value) []embeddedMiddleware {
 			if h := mw.Handler(); h != nil {
 				_, isPre := ptr.(EchoPreHandler)
 				_, isPreTx := ptr.(EchoPreTxHandler)
+				_, isPostSec := ptr.(EchoPostSecurityHandler)
 				result = append(result, embeddedMiddleware{
-					fieldType: field.Type,
-					handler:   h,
-					preRoute:  isPre,
-					preTx:     isPreTx,
+					fieldType:    field.Type,
+					handler:      h,
+					preRoute:     isPre,
+					preTx:        isPreTx,
+					postSecurity: isPostSec,
 				})
 			}
 			continue
@@ -192,6 +195,7 @@ func (this *DefaultEchoAppProvider) customize(name string, app *echo.Echo) Error
 	}
 	this.serverHasSecurity[name] = hasSecurity
 
+	var deferredPostSecurity []echo.MiddlewareFunc
 	if pathFilters, ok := this.filters[name]; ok {
 		for _, pathFilter := range pathFilters {
 			var path, method string
@@ -220,20 +224,26 @@ func (this *DefaultEchoAppProvider) customize(name string, app *echo.Echo) Error
 
 			if path == "" {
 				for _, mw := range mws {
-					if mw.preRoute {
+					switch {
+					case mw.preRoute:
 						app.Pre(mw.handler)
-					} else {
+					case mw.postSecurity:
+						deferredPostSecurity = append(deferredPostSecurity, mw.handler)
+					default:
 						app.Use(mw.handler)
 					}
 				}
 				continue
 			}
 
-			var preMws, postMws []echo.MiddlewareFunc
+			var preMws, postMws, postSecMws []echo.MiddlewareFunc
 			for _, mw := range mws {
-				if mw.preRoute {
+				switch {
+				case mw.preRoute:
 					preMws = append(preMws, mw.handler)
-				} else {
+				case mw.postSecurity:
+					postSecMws = append(postSecMws, mw.handler)
+				default:
 					postMws = append(postMws, mw.handler)
 				}
 			}
@@ -242,6 +252,9 @@ func (this *DefaultEchoAppProvider) customize(name string, app *echo.Echo) Error
 			}
 			if len(postMws) > 0 {
 				app.Use(wrapScopedMiddlewares(path, method, postMws))
+			}
+			if len(postSecMws) > 0 {
+				deferredPostSecurity = append(deferredPostSecurity, wrapScopedMiddlewares(path, method, postSecMws))
 			}
 		}
 	}
@@ -263,6 +276,10 @@ func (this *DefaultEchoAppProvider) customize(name string, app *echo.Echo) Error
 			return err
 		}
 		this.logger.Debug("SecurityFilterChain initialized", "server", securityServerName)
+	}
+
+	for _, mw := range deferredPostSecurity {
+		app.Use(mw)
 	}
 	return nil
 }

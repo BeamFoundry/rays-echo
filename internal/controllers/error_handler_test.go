@@ -56,9 +56,9 @@ func (m *failingCtrlMw) Handler() echo.MiddlewareFunc {
 	}
 }
 
-type failingMethodMw struct{}
+type FailingMethodMw struct{}
 
-func (m *failingMethodMw) Handler() echo.MiddlewareFunc {
+func (m *FailingMethodMw) Handler() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			if c.Request().Header.Get("X-Method-Mw-Err") == "1" {
@@ -86,7 +86,7 @@ func (this *customErrorController) Fail(
 	//nolint:govet // Anonymous annotation struct field order defines middleware order.
 	_ struct {
 		RequestMapping `Path:"/fail" Method:"GET"`
-		failingMethodMw
+		FailingMethodMw
 	},
 	c *echo.Context,
 ) error {

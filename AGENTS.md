@@ -88,6 +88,7 @@ Supported endpoint method signatures (after the optional anonymous annotation st
 
 - **`EchoHandler`** (`Handler() echo.MiddlewareFunc`): Embeddable native Echo v5 middleware.
 - **`EchoPreHandler`** (`EchoHandler` + `PreRouting()`): Pre-routing middlewares (`Rewrite`, `Redirect`, `AddTrailingSlash`, `RemoveTrailingSlash`, `MethodOverride`) registered via `app.Pre(...)` on global and path-scoped `EchoPathFilter`s.
+- **`EchoPostSecurityHandler`** (`EchoHandler` + `PostSecurity()`): Terminal middlewares (`Proxy`, `Static`) registered **after** `SecurityFilterChain` so protected paths are authorized before the filter can answer or forward requests.
 - **`EchoPreTxHandler`** (`EchoHandler` + `PreTxBinding()`): Context-enriching middlewares (e.g., `Otel`) guaranteed to execute **before** `TransactionManager.SetContext`.
 - **`EchoFilterHandler`** (`Filter(http.Handler) http.Handler`): Standard `net/http` middlewares adapted via `echo.WrapMiddleware`, supported on `EchoPathFilter`, `EchoController`, and method annotation structs.
 
@@ -113,9 +114,9 @@ Methodless controllers with a `RequestMapping` `Path` and middlewares scope thei
 
 ### Validation (`internal/controllers/validator.go`)
 
-- `DefaultValidatorAutoConfig` registers a fallback `echo.Validator` backed by `github.com/go-playground/validator/v10` guarded by `ConditionalOnMissingBeam`.
-- Because `rays/pkg/i18n.MessageSourceValidator` defines `Validate(any) error`, registering it as a Beam automatically disables the fallback and wires it into Echo (including `rays-web-security`'s `FormLoginFilter` via `EchoSecurityHandler.BindBody`).
-- Per-server `echo.Validator` Beams (`EchoServer`) and explicit `EchoConfig` overrides take precedence.
+- `EchoAppServerConfig.resolveValidator` falls back to a `github.com/go-playground/validator/v10`-backed `echo.Validator` per server whenever no explicit validator is resolved for that server or `"primary"`.
+- Because `rays/pkg/i18n.MessageSourceValidator` defines `Validate(any) error`, registering it as a Beam automatically takes precedence and wires it into Echo (including `rays-web-security`'s `FormLoginFilter` via `EchoSecurityHandler.BindBody`).
+- Per-server `echo.Validator` Beams (`EchoServer`) and explicit `EchoConfig` overrides take precedence without disabling the fallback on other servers.
 
 ### HTML Templates (`pkg/template/html`)
 

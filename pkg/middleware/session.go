@@ -17,13 +17,14 @@ import (
 )
 
 const (
+	defaultSessionCookieName         = "sessionid"
 	sessionStoreContextKey           = "_rays_echo_session_store"
 	sessionCookieNameContextKey      = "_rays_echo_session_cookie_name"
 	sessionOptionsContextKey         = "_rays_echo_session_options"
 	sessionOptionOverridesContextKey = "_rays_echo_session_option_overrides"
 	sessionInitializedContextKey     = "_rays_echo_session_initialized"
 	sessionDirtyContextKey           = "_rays_echo_session_dirty"
-	sessionSaveFailedContextKey      = "_rays_echo_session_save_failed"
+	sessionSaveErrContextKey         = "_rays_echo_session_save_err"
 )
 
 // ErrSessionStoreNotConfigured is returned by [SessionFromContext] and [GetSession]
@@ -105,7 +106,7 @@ var _, _ = any(&EchoMwConfig[sessionConfig]{}).(Stereotype)
 func (this *sessionConfig) Config() SessionMiddlewareConfig {
 	cookieName := this.session.cookieName
 	if cookieName == "" {
-		cookieName = "sessionid"
+		cookieName = defaultSessionCookieName
 	}
 
 	var overrides *SessionOptionOverrides
@@ -185,22 +186,25 @@ func applySessionOptions(sess *sessions.Session, opts *sessions.Options, overrid
 func SessionFromContext(c *echo.Context) (*sessions.Session, error) {
 	name, _ := c.Get(sessionCookieNameContextKey).(string)
 	if name == "" {
-		name = "sessionid"
+		name = defaultSessionCookieName
 	}
 	return GetSession(name, c)
 }
 
 // GetSession returns the named [*sessions.Session] from the [sessions.Store] attached to c.
+//
+// Configured cookie options are applied once per request for each session name (covering both
+// newly created and existing sessions so cookie reissues preserve the server's cookie policy).
+// When a store returns a usable fresh session alongside a decode error (per Gorilla's contract
+// for rejected cookies), configured options are still applied and both the session and error
+// are returned.
 func GetSession(name string, c *echo.Context) (*sessions.Session, error) {
 	store := SessionStoreFromContext(c)
 	if store == nil {
 		return nil, ErrSessionStoreNotConfigured
 	}
 	sess, err := store.Get(c.Request(), name)
-	if err != nil {
-		return nil, err
-	}
-	if sess.IsNew {
+	if sess != nil {
 		initialized, _ := c.Get(sessionInitializedContextKey).(map[string]bool)
 		if !initialized[name] {
 			if initialized == nil {
@@ -212,6 +216,9 @@ func GetSession(name string, c *echo.Context) (*sessions.Session, error) {
 			overrides, _ := c.Get(sessionOptionOverridesContextKey).(*SessionOptionOverrides)
 			applySessionOptions(sess, opts, overrides)
 		}
+	}
+	if err != nil {
+		return sess, err
 	}
 	return sess, nil
 }
@@ -227,7 +234,34 @@ func SessionStoreFromContext(c *echo.Context) sessions.Store {
 // once immediately before response headers are committed.
 func MarkSessionDirty(c *echo.Context) {
 	c.Set(sessionDirtyContextKey, true)
-	c.Set(sessionSaveFailedContextKey, false)
+	c.Set(sessionSaveErrContextKey, nil)
+}
+
+// SaveSessionIfDirty persists the default request session if it has been marked dirty.
+// If a previous save attempt in the same request already failed, it returns the retained
+// error without retrying the save.
+func SaveSessionIfDirty(c *echo.Context) error {
+	if dirty, _ := c.Get(sessionDirtyContextKey).(bool); !dirty {
+		return nil
+	}
+	if prevErr, ok := c.Get(sessionSaveErrContextKey).(error); ok && prevErr != nil {
+		return prevErr
+	}
+	name, _ := c.Get(sessionCookieNameContextKey).(string)
+	if name == "" {
+		name = defaultSessionCookieName
+	}
+	sess, err := GetSession(name, c)
+	if err != nil && sess == nil {
+		c.Set(sessionSaveErrContextKey, err)
+		return err
+	}
+	if err := sess.Save(c.Request(), c.Response()); err != nil {
+		c.Set(sessionSaveErrContextKey, err)
+		return err
+	}
+	c.Set(sessionDirtyContextKey, false)
+	return nil
 }
 
 // [Session] is a middleware to be embedded directly inside an [EchoController] or
@@ -320,26 +354,6 @@ func (this *Session) PostConstruct(parent any) Error {
 func (this *Session) Handler() echo.MiddlewareFunc {
 	cfg := *this.cfg
 	logger := this.logger
-	saveIfDirty := func(c *echo.Context) error {
-		if dirty, _ := c.Get(sessionDirtyContextKey).(bool); !dirty {
-			return nil
-		}
-		if failed, _ := c.Get(sessionSaveFailedContextKey).(bool); failed {
-			return nil
-		}
-		sess, err := GetSession(cfg.CookieName, c)
-		if err != nil {
-			c.Set(sessionSaveFailedContextKey, true)
-			return err
-		}
-		if err := sess.Save(c.Request(), c.Response()); err != nil {
-			c.Set(sessionSaveFailedContextKey, true)
-			return err
-		}
-		c.Set(sessionDirtyContextKey, false)
-		return nil
-	}
-
 	reportSaveError := func(c *echo.Context, saveErr error) {
 		if cfg.OnSaveError != nil {
 			cfg.OnSaveError(c, saveErr)
@@ -363,20 +377,28 @@ func (this *Session) Handler() echo.MiddlewareFunc {
 				c.Set(sessionOptionOverridesContextKey, cfg.OptionOverrides)
 			}
 
+			saveErrReported := false
+			reportOnce := func(saveErr error) {
+				if !saveErrReported {
+					saveErrReported = true
+					reportSaveError(c, saveErr)
+				}
+			}
+
 			if resp, err := echo.UnwrapResponse(c.Response()); err == nil {
 				resp.Before(func() {
-					if saveErr := saveIfDirty(c); saveErr != nil {
-						reportSaveError(c, saveErr)
+					if saveErr := SaveSessionIfDirty(c); saveErr != nil {
+						reportOnce(saveErr)
 					}
 				})
 			}
 
 			err := next(c)
-			if saveErr := saveIfDirty(c); saveErr != nil {
+			if saveErr := SaveSessionIfDirty(c); saveErr != nil {
 				if err == nil {
 					return saveErr
 				}
-				reportSaveError(c, saveErr)
+				reportOnce(saveErr)
 			}
 			return err
 		}

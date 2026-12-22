@@ -112,12 +112,12 @@ func (this *CookieAutoConfig) CookieDefault(
 }
 
 type filesystemConfig struct {
+	maxLength   *int
 	path        string
 	cookiePath  string
 	domain      string
 	sameSite    string
 	keyPairs    []string
-	maxLength   int
 	maxAge      int
 	secure      bool
 	httpOnly    bool
@@ -133,9 +133,13 @@ func (this *filesystemConfig) Config() FilesystemStoreConfig {
 	if cookiePath == "" {
 		cookiePath = "/"
 	}
+	maxLength := 4096
+	if this.maxLength != nil {
+		maxLength = *this.maxLength
+	}
 	return FilesystemStoreConfig{
 		Path:      this.path,
-		MaxLength: this.maxLength,
+		MaxLength: maxLength,
 		KeyPairs:  keyPairs,
 		Options: sessions.Options{
 			Path:        cookiePath,
@@ -180,13 +184,14 @@ func (this *filesystemStoreEngine) Store(name string) (sessions.Store, Error) {
 	if err := memory.ValidateCookieOptions(cfg.Options); err != nil {
 		return nil, err
 	}
+	if cfg.MaxLength < 0 {
+		return nil, NewError("InvalidSessionConfig", "filesystem session maxLength cannot be negative")
+	}
 	store := sessions.NewFilesystemStore(cfg.Path, cfg.KeyPairs...)
 	opts := cfg.Options
 	store.Options = &opts
 	store.MaxAge(opts.MaxAge)
-	if cfg.MaxLength > 0 {
-		store.MaxLength(cfg.MaxLength)
-	}
+	store.MaxLength(cfg.MaxLength)
 	return store, nil
 }
 

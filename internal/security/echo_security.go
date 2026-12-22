@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/gorilla/sessions"
 	"github.com/labstack/echo/v5"
 
 	. "github.com/BeamFoundry/rays-echo/pkg/middleware"
@@ -113,10 +114,24 @@ func (this *EchoSecurityHandler) SetHeader(name, value string) {
 	this.ctx.Response().Header().Set(name, value)
 }
 
+func (this *EchoSecurityHandler) sessionForWrite() (*sessions.Session, bool) {
+	if SessionStoreFromContext(this.ctx) == nil {
+		return nil, false
+	}
+	sess, err := SessionFromContext(this.ctx)
+	if err != nil && sess == nil {
+		// Unrecoverable store error: mark dirty so pre-commit persistence surfaces the failure
+		// instead of silently completing authentication/logout.
+		MarkSessionDirty(this.ctx)
+		return nil, false
+	}
+	return sess, true
+}
+
 // SessionValue implements [SecurityHandler].
 func (this *EchoSecurityHandler) SessionValue(key string) any {
 	sess, err := SessionFromContext(this.ctx)
-	if err != nil {
+	if err != nil && sess == nil {
 		return nil
 	}
 	return sess.Values[key]
@@ -124,8 +139,8 @@ func (this *EchoSecurityHandler) SessionValue(key string) any {
 
 // SetSessionValue implements [SecurityHandler].
 func (this *EchoSecurityHandler) SetSessionValue(key string, obj any) {
-	sess, err := SessionFromContext(this.ctx)
-	if err != nil {
+	sess, ok := this.sessionForWrite()
+	if !ok {
 		return
 	}
 	sess.Values[key] = obj
@@ -135,8 +150,8 @@ func (this *EchoSecurityHandler) SetSessionValue(key string, obj any) {
 // SessionRefresh implements [SecurityHandler], regenerating the session ID while preserving
 // existing session values to prevent session fixation attacks.
 func (this *EchoSecurityHandler) SessionRefresh() {
-	sess, err := SessionFromContext(this.ctx)
-	if err != nil {
+	sess, ok := this.sessionForWrite()
+	if !ok {
 		return
 	}
 	if sess.ID != "" {
@@ -151,8 +166,8 @@ func (this *EchoSecurityHandler) SessionRefresh() {
 
 // SessionReset implements [SecurityHandler], clearing all session values and expiring the cookie.
 func (this *EchoSecurityHandler) SessionReset() {
-	sess, err := SessionFromContext(this.ctx)
-	if err != nil {
+	sess, ok := this.sessionForWrite()
+	if !ok {
 		return
 	}
 	clear(sess.Values)
@@ -209,13 +224,21 @@ func (this *EchoSecurityHandler) Next() error {
 	return nil
 }
 
-// Redirect implements [SecurityHandler].
+// Redirect implements [SecurityHandler], flushing any dirty session before committing the redirect
+// so persistence failures abort the redirect rather than acknowledging login success.
 func (this *EchoSecurityHandler) Redirect(to string, code int) error {
+	if err := SaveSessionIfDirty(this.ctx); err != nil {
+		return err
+	}
 	return this.ctx.Redirect(code, to)
 }
 
-// RenderView implements [SecurityHandler], propagating the CSRF token from context when present.
+// RenderView implements [SecurityHandler], flushing any dirty session and propagating the CSRF
+// token from context when present.
 func (this *EchoSecurityHandler) RenderView(view string, data map[string]any) error {
+	if err := SaveSessionIfDirty(this.ctx); err != nil {
+		return err
+	}
 	renderData := data
 	if token, ok := this.ctx.Get("Csrf").(string); ok && token != "" {
 		if renderData == nil {
@@ -228,8 +251,11 @@ func (this *EchoSecurityHandler) RenderView(view string, data map[string]any) er
 	return this.ctx.Render(http.StatusOK, view, renderData)
 }
 
-// Write implements [SecurityHandler].
+// Write implements [SecurityHandler], flushing any dirty session before writing response bytes.
 func (this *EchoSecurityHandler) Write(p []byte) (n int, err error) {
+	if err := SaveSessionIfDirty(this.ctx); err != nil {
+		return 0, err
+	}
 	//nolint:wrapcheck // Direct io.Writer delegation to Echo response writer.
 	return this.ctx.Response().Write(p)
 }

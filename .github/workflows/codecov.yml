@@ -13,15 +13,21 @@ jobs:
 
       - name: Set up Go
         uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-      - name: Install dependencies
-        run: go mod download
+      - name: Initialize workspace for multi-module tests
+        run: |
+          if [ ! -f go.work ]; then
+            go work init . ./pkg/middleware/extras/otel
+          fi
 
-      - name: Run tests
-        run: go test -coverprofile=coverage.txt ./...
+      - name: Run tests with 100% coverage enforcement
+        run: make test
 
       - name: Upload results to Codecov
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: BeamFoundry/rays-echo
+          files: coverprofile.out,pkg/middleware/extras/otel/coverprofile.out

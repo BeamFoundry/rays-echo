@@ -118,9 +118,13 @@ type Static struct {
 }
 
 var (
-	_ EchoHandler            = &Static{}
-	_ InnerBeamPostConstruct = &Static{}
+	_ EchoHandler             = &Static{}
+	_ EchoPostSecurityHandler = &Static{}
+	_ InnerBeamPostConstruct  = &Static{}
 )
+
+// PostSecurity implements [EchoPostSecurityHandler].
+func (*Static) PostSecurity() {}
 
 // PostConstruct implements [InnerBeamPostConstruct].
 func (this *Static) PostConstruct(parent any) Error {

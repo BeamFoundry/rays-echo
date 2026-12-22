@@ -191,7 +191,39 @@ var _ = Describe("Echo Validator Auto-Wiring", func() {
 		Expect(secApp.Validator).To(BeIdenticalTo(msv))
 	})
 
-	It("supports per-EchoServer validators and EchoConfig overrides", func() {
+	It("supports per-EchoServer validators, retains primary fallback when only secondary is registered, and honors EchoConfig overrides", func() {
+		// When only a secondary validator Beam is registered, primary still retains the fallback validator.
+		AddBeamFor(&customValidatorConfig{})
+		AddBeamFor(&validatorController{})
+		AddBeamFor(&secondaryValidatorController{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+
+		provider := GetBeamScopedInstance[EchoAppProvider]()
+		appFallback, err := provider.Provide(reflect.TypeFor[*validatorController]())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appFallback.Validator).NotTo(BeNil())
+		reqInvalid := httptest.NewRequest(http.MethodPost, "/val/check", strings.NewReader(`{"email":"bad"}`))
+		reqInvalid.Header.Set("Content-Type", echo.MIMEApplicationJSON)
+		recInvalid := httptest.NewRecorder()
+		appFallback.ServeHTTP(recInvalid, reqInvalid)
+		Expect(recInvalid.Code).To(Equal(http.StatusBadRequest))
+
+		secAppOnly, err := provider.Provide(reflect.TypeFor[*secondaryValidatorController]())
+		Expect(err).NotTo(HaveOccurred())
+		reqSecOnly := httptest.NewRequest(http.MethodPost, "/val/check", strings.NewReader(`{"email":"a@b.com"}`))
+		reqSecOnly.Header.Set("Content-Type", echo.MIMEApplicationJSON)
+		recSecOnly := httptest.NewRecorder()
+		secAppOnly.ServeHTTP(recSecOnly, reqSecOnly)
+		Expect(recSecOnly.Body.String()).To(ContainSubstring("secondary-custom"))
+
+		// EchoConfig override still takes precedence over fallback.
+		GetContainer().Reset()
+		Expect(GetContainer().LoadConfigAt(map[string]any{
+			"servers": map[string]any{
+				"secondary": map[string]any{"address": ":0"},
+			},
+		}, "rays.echo")).NotTo(HaveOccurred())
 		AddBeamFor(&customValidatorConfig{})
 		AddBeamFor(&echoConfigOverrideValidator{})
 		AddBeamFor(&validatorController{})
@@ -199,7 +231,7 @@ var _ = Describe("Echo Validator Auto-Wiring", func() {
 		GetContainer().EnableScanning()
 		Expect(GetContainer().Initialize()).To(Succeed())
 
-		provider := GetBeamScopedInstance[EchoAppProvider]()
+		provider = GetBeamScopedInstance[EchoAppProvider]()
 
 		// Primary server uses EchoConfig override.
 		app, err := provider.Provide(reflect.TypeFor[*validatorController]())

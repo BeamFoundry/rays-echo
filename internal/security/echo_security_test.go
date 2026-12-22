@@ -2,11 +2,13 @@ package security_test
 
 import (
 	"crypto/tls"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 
+	"github.com/gorilla/sessions"
 	"github.com/labstack/echo/v5"
 
 	. "github.com/BeamFoundry/rays-echo/internal/security"
@@ -22,6 +24,20 @@ import (
 type stubRenderer struct {
 	lastData any
 	lastView string
+}
+
+type brokenStore struct{}
+
+func (brokenStore) Get(_ *http.Request, _ string) (*sessions.Session, error) {
+	return nil, errors.New("backend unavailable")
+}
+
+func (brokenStore) New(_ *http.Request, _ string) (*sessions.Session, error) {
+	return nil, errors.New("backend unavailable")
+}
+
+func (brokenStore) Save(_ *http.Request, _ http.ResponseWriter, _ *sessions.Session) error {
+	return errors.New("backend unavailable")
 }
 
 func (r *stubRenderer) Render(_ *echo.Context, w io.Writer, name string, data any) error {
@@ -140,5 +156,59 @@ var _ = Describe("EchoSecurityRouter and EchoSecurityHandler", func() {
 		explicit := map[string]any{"Csrf": "keep"}
 		Expect(h.RenderView("v3", explicit)).NotTo(HaveOccurred())
 		Expect(renderer.lastData).To(Equal(map[string]any{"Csrf": "keep"}))
+	})
+
+	It("recovers from rejected cookies on session writes and aborts responses on unrecoverable store failures", func() {
+		app := echo.New()
+		app.Renderer = &stubRenderer{}
+
+		// Corrupt cookie against CookieStore: Gorilla returns (freshSession, err).
+		// EchoSecurityHandler must recover using the fresh session and replace the cookie on Redirect.
+		cookieStore := sessions.NewCookieStore([]byte("0123456789abcdef0123456789abcdef"))
+		req := httptest.NewRequest(http.MethodPost, "/login", http.NoBody)
+		req.AddCookie(&http.Cookie{Name: "sid", Value: "corrupt-mac-value"})
+		rec := httptest.NewRecorder()
+		c := app.NewContext(req, rec)
+		c.Set("_rays_echo_session_store", cookieStore)
+		c.Set("_rays_echo_session_cookie_name", "sid")
+		h := EchoSecurityHandler{}.New(c, nil)
+
+		Expect(h.SessionValue("user")).To(BeNil())
+		h.SetSessionValue("user", "alice")
+		Expect(h.Redirect("/home", http.StatusFound)).To(Succeed())
+		Expect(rec.Code).To(Equal(http.StatusFound))
+		cookies := rec.Result().Cookies()
+		Expect(cookies).To(HaveLen(1))
+		Expect(cookies[0].Value).NotTo(Equal("corrupt-mac-value"))
+
+		// Verify the replacement cookie decodes cleanly on the next request.
+		reqNext := httptest.NewRequest(http.MethodGet, "/home", http.NoBody)
+		reqNext.AddCookie(cookies[0])
+		cNext := app.NewContext(reqNext, httptest.NewRecorder())
+		cNext.Set("_rays_echo_session_store", cookieStore)
+		cNext.Set("_rays_echo_session_cookie_name", "sid")
+		Expect(EchoSecurityHandler{}.New(cNext, nil).SessionValue("user")).To(Equal("alice"))
+
+		// Unrecoverable store failure (sess == nil) must NOT silently succeed:
+		// Redirect, RenderView, and Write must abort with the store error before committing headers.
+		for _, op := range []string{"redirect", "render", "write"} {
+			recErr := httptest.NewRecorder()
+			cErr := app.NewContext(httptest.NewRequest(http.MethodPost, "/login", http.NoBody), recErr)
+			cErr.Set("_rays_echo_session_store", brokenStore{})
+			cErr.Set("_rays_echo_session_cookie_name", "sid")
+			hErr := EchoSecurityHandler{}.New(cErr, nil)
+			hErr.SetSessionValue("user", "alice")
+
+			switch op {
+			case "redirect":
+				Expect(hErr.Redirect("/home", http.StatusFound)).To(MatchError(ContainSubstring("backend unavailable")))
+				Expect(recErr.Header().Get("Location")).To(BeEmpty())
+			case "render":
+				Expect(hErr.RenderView("v1", nil)).To(MatchError(ContainSubstring("backend unavailable")))
+			case "write":
+				_, wErr := hErr.Write([]byte("body"))
+				Expect(wErr).To(MatchError(ContainSubstring("backend unavailable")))
+			}
+		}
 	})
 })

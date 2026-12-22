@@ -5,7 +5,11 @@ package testing
 import (
 	"context"
 	"embed"
+	"fmt"
+	"html/template"
+	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +20,6 @@ import (
 
 	. "github.com/BeamFoundry/rays-echo/pkg/core"
 	. "github.com/BeamFoundry/rays-echo/pkg/middleware"
-	"github.com/BeamFoundry/rays-echo/pkg/template/html"
 	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/testing"
 	. "github.com/BeamFoundry/rays/pkg/web"
@@ -144,10 +147,34 @@ func (this *TestSecurityAppConfigCustomizer) TemplateFS() fs.FS {
 	return testdata
 }
 
+type testTemplateRenderer struct {
+	fsys fs.FS
+}
+
+func (r *testTemplateRenderer) Render(c *echo.Context, w io.Writer, name string, data any) error {
+	tpl, err := template.ParseFS(r.fsys, name+".html")
+	if err != nil {
+		return fmt.Errorf("parse test template %q: %w", name, err)
+	}
+	if c != nil {
+		if csrf := c.Get("Csrf"); csrf != nil {
+			if m, ok := data.(map[string]any); ok {
+				cloned := maps.Clone(m)
+				cloned["Csrf"] = csrf
+				data = cloned
+			}
+		}
+	}
+	if err := tpl.Execute(w, data); err != nil {
+		return fmt.Errorf("execute test template %q: %w", name, err)
+	}
+	return nil
+}
+
 // EchoConfig implements [EchoConfig], configuring the HTML template renderer for security tests.
 func (this *TestSecurityAppConfigCustomizer) EchoConfig(config *echo.Config) {
 	GetLogger().Debug("TestSecurityAppConfigCustomizer::EchoConfig called")
-	config.Renderer = html.NewFS(testdata, ".html").SetContextKeys("Csrf")
+	config.Renderer = &testTemplateRenderer{fsys: testdata}
 }
 
 // TestSecurityAppHandlers is a global [EchoPathFilter] test fixture that embeds [RequestLogger]

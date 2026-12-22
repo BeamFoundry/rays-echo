@@ -66,6 +66,7 @@ type UserController struct {
 	RequestMapping `Path:"/api/users"`
 	RequestLogger
 	userService *UserService `@:"Inject"`
+	logger      Logging      `@:"Inject"`
 }
 
 var _, _ = any(&UserController{}).(Stereotype)
@@ -155,7 +156,7 @@ Optional OpenTelemetry tracing & metrics live in the `pkg/middleware/extras/otel
 
 - **Sessions (`pkg/sessions`)**: Powered by `github.com/gorilla/sessions` with configurable `memory` (default, no encryption keys), `cookie`, and `filesystem` drivers.
 - **HTML Templates (`pkg/template/html`)**: Echo v5 `echo.Renderer` supporting Go `{{block}}`/`{{define}}`/`{{template}}` layouts, nested layouts, partials, `EchoTemplateFS` (`embed.FS`), `html.TemplateConfig`, and automatic `rays/pkg/web.FuncMapper` (`LocaleFuncMap`) discovery.
-- **Validation**: Ships with a default `go-playground/validator/v10` `echo.Validator` (`ConditionalOnMissingBeam`) that automatically yields when `rays/pkg/i18n.MessageSourceValidator` or a custom `echo.Validator` Beam is registered.
+- **Validation**: Ships with a fallback `go-playground/validator/v10` `echo.Validator` per server that automatically yields to `rays/pkg/i18n.MessageSourceValidator`, per-server `EchoServer` validator Beams, or explicit `EchoConfig` overrides.
 - **Security (`rays-web-security`)**: Automatic `SecurityEngine` registration when Echo is active, CSRF + Gorilla session integration, `PreAuthenticationFilter` (`BasicAuth`, `KeyAuth`) and `PostAuthorisationFilter` (`Session`, `Csrf`) deduplication, and `EchoServer` isolation for multi-framework projects.
 
 ## License

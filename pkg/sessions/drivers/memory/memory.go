@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,6 +17,10 @@ import (
 
 	. "github.com/BeamFoundry/rays/pkg/lang"
 )
+
+// ErrSessionInvalidated is returned by [MemoryStore.Save] when attempting to persist
+// an existing session whose entry has already been deleted or expired.
+var ErrSessionInvalidated = errors.New("memory session has been invalidated")
 
 // MemoryConfig holds configuration options for creating a [*MemoryStore].
 type MemoryConfig struct {
@@ -215,9 +220,10 @@ func (s *MemoryStore) Save(_ *http.Request, w http.ResponseWriter, session *sess
 		session.ID = rand.Text() + rand.Text()
 	}
 
+	now := time.Now()
 	var expiresAt time.Time
 	if session.Options.MaxAge > 0 {
-		expiresAt = time.Now().Add(time.Duration(session.Options.MaxAge) * time.Second)
+		expiresAt = now.Add(time.Duration(session.Options.MaxAge) * time.Second)
 	}
 
 	data, err := encodeSessionValues(session.Values)
@@ -226,6 +232,14 @@ func (s *MemoryStore) Save(_ *http.Request, w http.ResponseWriter, session *sess
 	}
 
 	s.mu.Lock()
+	if !session.IsNew {
+		existing, ok := s.entries[session.ID]
+		if !ok || (!existing.expiresAt.IsZero() && now.After(existing.expiresAt)) {
+			delete(s.entries, session.ID)
+			s.mu.Unlock()
+			return ErrSessionInvalidated
+		}
+	}
 	s.entries[session.ID] = memoryEntry{
 		data:      data,
 		expiresAt: expiresAt,

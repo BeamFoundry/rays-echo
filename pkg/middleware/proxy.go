@@ -145,9 +145,13 @@ type Proxy struct {
 }
 
 var (
-	_ EchoHandler            = &Proxy{}
-	_ InnerBeamPostConstruct = &Proxy{}
+	_ EchoHandler             = &Proxy{}
+	_ EchoPostSecurityHandler = &Proxy{}
+	_ InnerBeamPostConstruct  = &Proxy{}
 )
+
+// PostSecurity implements [EchoPostSecurityHandler].
+func (*Proxy) PostSecurity() {}
 
 // PostConstruct implements [InnerBeamPostConstruct].
 func (this *Proxy) PostConstruct(parent any) Error {
