@@ -240,6 +240,14 @@ func (e *Engine) loadLocked() error {
 		}
 
 		RaiseErr(fs.WalkDir(fsys, ".", walkFn))
+		for _, layName := range e.defaultLayouts {
+			if layName == "" {
+				break
+			}
+			if _, ok := defFiles[layName]; !ok {
+				RaiseErr(fmt.Errorf("load: default layout %s does not exist", layName))
+			}
+		}
 		e.sources = sources
 		e.defFiles = defFiles
 		e.templateMap = map[templateKey]*template.Template{}

@@ -62,7 +62,7 @@ func (this *TemplateSetup) TemplateConfig(engine *html.Engine) {
 }
 ```
 
-> **Startup validation tip:** Templates load lazily on first render so `EchoConfig` customizers and runtime `AddFunc` registrations can run first. If you want startup to fail fast on a missing directory or malformed template, call `engine.Load()` inside `TemplateConfig` (and handle or panic on error).
+> **Startup validation tip:** Templates load lazily on first render so `EchoConfig` customizers and runtime `AddFunc` registrations can run first. If you want startup to fail fast on a missing directory, malformed template syntax, or nonexistent configured default layout, call `engine.Load()` inside `TemplateConfig` (and handle or panic on error). Because `Load()` parses templates without executing them against runtime view models, exercise critical views in integration or smoke tests before routing traffic.
 
 ## Automatic `web.FuncMapper` & `LocaleFuncMap` Discovery
 

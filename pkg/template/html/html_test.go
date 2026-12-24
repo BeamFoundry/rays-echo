@@ -229,6 +229,15 @@ var _ = Describe("HTML Template", func() {
 		Expect(os.WriteFile(filepath.Join(dir, "broken.html"), []byte(`{{if .X`), 0o600)).NotTo(HaveOccurred())
 		broken := New(dir, ".html")
 		Expect(broken.Load()).To(HaveOccurred())
+
+		// Load validates configured default layouts and stops at empty terminators.
+		validTerm := New("./views", ".html").SetDefaultLayouts("layouts/main", "", "layouts/ignored")
+		validTerm.AddFunc("isAdmin", func(user string) bool { return user == admin })
+		Expect(validTerm.Load()).NotTo(HaveOccurred())
+
+		missingLayout := New("./views", ".html").SetDefaultLayouts("layouts/missing")
+		missingLayout.AddFunc("isAdmin", func(user string) bool { return user == admin })
+		Expect(missingLayout.Load()).To(MatchError(ContainSubstring("default layout layouts/missing does not exist")))
 	})
 
 	It("preserves layout order and avoids separator collisions in template cache keys", func() {
