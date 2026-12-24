@@ -62,6 +62,8 @@ func (this *TemplateSetup) TemplateConfig(engine *html.Engine) {
 }
 ```
 
+> **Startup validation tip:** Templates load lazily on first render so `EchoConfig` customizers and runtime `AddFunc` registrations can run first. If you want startup to fail fast on a missing directory or malformed template, call `engine.Load()` inside `TemplateConfig` (and handle or panic on error).
+
 ## Automatic `web.FuncMapper` & `LocaleFuncMap` Discovery
 
 Any `rays/pkg/web.FuncMapper` Beam registered in the Rays container (including `web.LocaleFuncMap` for `translate`, `cardinal`, `ordinal`, and `ranges`, or Sprig function maps) is automatically merged into the auto-configured `*html.Engine`.

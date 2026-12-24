@@ -305,22 +305,56 @@ var _ = Describe("HTML Template", func() {
 		}, "frag")).NotTo(HaveOccurred())
 		Expect(bufBefore.String()).To(Equal(`<b>ok</b>|default-frag`))
 
-		// Override toHTML via AddFunc and include via AddFuncMap after cache warm-up.
+		// Override toHTML via AddFunc and assert immediately that AddFunc cleared the cache.
 		engine.AddFunc("toHTML", func(s string) string {
 			return s
 		})
+
+		var bufAfterAddFunc bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufAfterAddFunc, "safe", map[string]any{
+			"Raw":  "<script>alert(1)</script>",
+			"Frag": "frag",
+		}, "frag")).NotTo(HaveOccurred())
+		Expect(bufAfterAddFunc.String()).To(Equal(`&lt;script&gt;alert(1)&lt;/script&gt;|default-frag`))
+
+		// Override include via AddFuncMap and assert independently that AddFuncMap cleared the cache.
 		engine.AddFuncMap(map[string]any{
 			"include": func(name string, _ any) string {
 				return "blocked:" + name
 			},
 		})
 
-		var bufAfter bytes.Buffer
-		Expect(engine.RenderWithLayouts(nil, &bufAfter, "safe", map[string]any{
+		var bufAfterAddFuncMap bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufAfterAddFuncMap, "safe", map[string]any{
 			"Raw":  "<script>alert(1)</script>",
 			"Frag": "frag",
 		}, "frag")).NotTo(HaveOccurred())
-		Expect(bufAfter.String()).To(Equal(`&lt;script&gt;alert(1)&lt;/script&gt;|blocked:frag`))
+		Expect(bufAfterAddFuncMap.String()).To(Equal(`&lt;script&gt;alert(1)&lt;/script&gt;|blocked:frag`))
+	})
+
+	It("releases the engine lock when FuncMap registration panics and bounds recursive includes", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "ok.html"), []byte(`ok`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "cycle.html"), []byte(`{{include "cycle" .}}`), 0o600)).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html")
+		Expect(engine.Load()).NotTo(HaveOccurred())
+
+		// Invalid FuncMap value triggers a panic inside templates.Funcs during cache-miss render;
+		// the engine lock must be released so subsequent operations do not deadlock.
+		engine.AddFunc("bad", 42)
+		var buf bytes.Buffer
+		Expect(engine.Render(nil, &buf, "ok", nil)).To(HaveOccurred())
+
+		// Fix the bad function and verify the engine recovers cleanly without deadlocking.
+		engine.AddFunc("bad", func() string { return "fixed" })
+		buf.Reset()
+		Expect(engine.Render(nil, &buf, "ok", nil)).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("ok"))
+
+		// Cyclic dynamic include returns a bounded depth error instead of overflowing the stack.
+		buf.Reset()
+		Expect(engine.Render(nil, &buf, "cycle", nil)).To(MatchError(ContainSubstring("include depth exceeded maximum")))
 	})
 
 	It("supports concurrent rendering safely under the race detector", func() {

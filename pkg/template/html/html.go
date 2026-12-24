@@ -80,6 +80,11 @@ func NewFS(fsys fs.FS, extension string) *Engine {
 	return newEngine(".", extension, fsys)
 }
 
+const (
+	includeFuncName = "include"
+	maxIncludeDepth = 64
+)
+
 var defaultIncludePlaceholder = func() string { return "" }
 
 func newEngine(directory, extension string, fsys fs.FS) *Engine {
@@ -214,7 +219,7 @@ func (e *Engine) loadLocked() error {
 
 				fileTpl := template.New(name).
 					Delims(e.left, e.right).
-					Funcs(template.FuncMap{"include": defaultIncludePlaceholder}).
+					Funcs(template.FuncMap{includeFuncName: defaultIncludePlaceholder}).
 					Funcs(e.funcMap)
 				RaiseVal(fileTpl.Parse(content))
 
@@ -254,30 +259,21 @@ func (e *Engine) resolveSourceLocked(target string) (fileName, content string) {
 	return fileName, e.sources[fileName]
 }
 
-func (e *Engine) getTemplatesLocked(name string, layouts []string) (*template.Template, error) {
+func (e *Engine) getTemplatesLocked(name string, layouts []string) (*template.Template, bool, error) {
+	_, customInclude := e.funcMap[includeFuncName]
 	index := templateKey{}.New(name, layouts)
 	if !e.reload {
 		if t, ok := e.templateMap[index]; ok {
-			return t, nil
+			return t, customInclude, nil
 		}
 	}
 
 	templates := template.New(e.directory)
 	templates.Delims(e.left, e.right)
-	templates.Funcs(template.FuncMap{
-		"include": func(tplName string, data any) (template.HTML, error) {
-			var tmpl template.HTML
-			return tmpl, Try(func() {
-				buf := bytes.NewBuffer(nil)
-				RaiseErr(templates.ExecuteTemplate(buf, tplName, data))
-				//nolint:gosec // Server-side rendered template output
-				tmpl = template.HTML(buf.String())
-			})
-		},
-	})
+	templates.Funcs(template.FuncMap{includeFuncName: defaultIncludePlaceholder})
 	templates.Funcs(e.funcMap)
 
-	return templates, Try(func() {
+	return templates, customInclude, Try(func() {
 		for _, l := range layouts {
 			fileName, content := e.resolveSourceLocked(l)
 			RaiseVal(templates.New(fileName).Parse(content))
@@ -342,36 +338,56 @@ func (e *Engine) Render(c *echo.Context, w io.Writer, name string, data any) err
 // template names. Empty strings terminate the layout list.
 func (e *Engine) RenderWithLayouts(c *echo.Context, w io.Writer, name string, data any, layout ...string) error {
 	return Try(func() {
-		e.mu.Lock()
-		if !e.loaded || e.reload {
-			if err := e.loadLocked(); err != nil {
-				e.mu.Unlock()
-				RaiseErr(err)
-			}
-		}
+		templates, customInclude := func() (*template.Template, bool) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
 
-		if _, ok := e.defFiles[name]; !ok {
-			e.mu.Unlock()
-			RaiseErr(fmt.Errorf("render: template %s does not exist", name))
-		}
-
-		layouts := make([]string, 0, len(layout))
-		for _, layName := range layout {
-			if layName == "" {
-				break
+			if !e.loaded || e.reload {
+				RaiseErr(e.loadLocked())
 			}
-			if _, ok := e.defFiles[layName]; !ok {
-				e.mu.Unlock()
-				RaiseErr(fmt.Errorf("render: layout %s does not exist", layName))
-			}
-			layouts = append(layouts, layName)
-		}
 
-		templates, err := e.getTemplatesLocked(name, layouts)
-		e.mu.Unlock()
-		RaiseErr(err)
+			if _, ok := e.defFiles[name]; !ok {
+				RaiseErr(fmt.Errorf("render: template %s does not exist", name))
+			}
+
+			layouts := make([]string, 0, len(layout))
+			for _, layName := range layout {
+				if layName == "" {
+					break
+				}
+				if _, ok := e.defFiles[layName]; !ok {
+					RaiseErr(fmt.Errorf("render: layout %s does not exist", layName))
+				}
+				layouts = append(layouts, layName)
+			}
+
+			tpls, hasCustomInclude, err := e.getTemplatesLocked(name, layouts)
+			RaiseErr(err)
+			return tpls, hasCustomInclude
+		}()
+
+		execTemplates := RaiseVal(templates.Clone())
+		if !customInclude {
+			depth := 0
+			execTemplates.Funcs(template.FuncMap{
+				includeFuncName: func(tplName string, tplData any) (template.HTML, error) {
+					if depth >= maxIncludeDepth {
+						return "", fmt.Errorf("render: include depth exceeded maximum (%d)", maxIncludeDepth)
+					}
+					depth++
+					defer func() { depth-- }()
+					var tmpl template.HTML
+					return tmpl, Try(func() {
+						buf := bytes.NewBuffer(nil)
+						RaiseErr(execTemplates.ExecuteTemplate(buf, tplName, tplData))
+						//nolint:gosec // Server-side rendered template output
+						tmpl = template.HTML(buf.String())
+					})
+				},
+			})
+		}
 
 		binding := e.mergeContextData(c, data)
-		RaiseErr(templates.Lookup(name).Execute(w, binding))
+		RaiseErr(execTemplates.Lookup(name).Execute(w, binding))
 	})
 }
