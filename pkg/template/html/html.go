@@ -80,6 +80,8 @@ func NewFS(fsys fs.FS, extension string) *Engine {
 	return newEngine(".", extension, fsys)
 }
 
+var defaultIncludePlaceholder = func() string { return "" }
+
 func newEngine(directory, extension string, fsys fs.FS) *Engine {
 	engine := &Engine{
 		directory:   directory,
@@ -90,9 +92,7 @@ func newEngine(directory, extension string, fsys fs.FS) *Engine {
 		funcMap:     make(template.FuncMap),
 		templateMap: map[templateKey]*template.Template{},
 	}
-	placeholder := func() string { return "" }
-	_ = placeholder()
-	engine.funcMap["include"] = placeholder
+	_ = defaultIncludePlaceholder()
 	engine.funcMap["toHTML"] = func(s string) template.HTML {
 		//nolint:gosec // Server-side rendered template output
 		return template.HTML(s)
@@ -106,6 +106,8 @@ func (e *Engine) Delims(left, right string) *Engine {
 	defer e.mu.Unlock()
 	e.left = left
 	e.right = right
+	clear(e.templateMap)
+	e.loaded = false
 	return e
 }
 
@@ -125,19 +127,22 @@ func (e *Engine) Verbose(enabled bool) *Engine {
 	return e
 }
 
-// AddFunc registers a single template function by name.
+// AddFunc registers a single template function by name and invalidates cached templates.
 func (e *Engine) AddFunc(name string, fn any) *Engine {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.funcMap[name] = fn
+	clear(e.templateMap)
 	return e
 }
 
-// AddFuncMap merges all functions from fm into the engine's template function map.
+// AddFuncMap merges all functions from fm into the engine's template function map
+// and invalidates cached templates.
 func (e *Engine) AddFuncMap(fm map[string]any) *Engine {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	maps.Copy(e.funcMap, fm)
+	clear(e.templateMap)
 	return e
 }
 
@@ -207,7 +212,10 @@ func (e *Engine) loadLocked() error {
 				buf := RaiseVal(fs.ReadFile(fsys, filePath))
 				content := string(buf)
 
-				fileTpl := template.New(name).Delims(e.left, e.right).Funcs(e.funcMap)
+				fileTpl := template.New(name).
+					Delims(e.left, e.right).
+					Funcs(template.FuncMap{"include": defaultIncludePlaceholder}).
+					Funcs(e.funcMap)
 				RaiseVal(fileTpl.Parse(content))
 
 				sources[name] = content
@@ -256,7 +264,6 @@ func (e *Engine) getTemplatesLocked(name string, layouts []string) (*template.Te
 
 	templates := template.New(e.directory)
 	templates.Delims(e.left, e.right)
-	templates.Funcs(e.funcMap)
 	templates.Funcs(template.FuncMap{
 		"include": func(tplName string, data any) (template.HTML, error) {
 			var tmpl template.HTML
@@ -268,6 +275,7 @@ func (e *Engine) getTemplatesLocked(name string, layouts []string) (*template.Te
 			})
 		},
 	})
+	templates.Funcs(e.funcMap)
 
 	return templates, Try(func() {
 		for _, l := range layouts {

@@ -290,17 +290,37 @@ var _ = Describe("HTML Template", func() {
 		Expect(bufPage.String()).To(Equal(`<section><div class="card">Nested</div></section>`))
 	})
 
-	It("allows callers to override the built-in toHTML function", func() {
+	It("allows callers to override built-in toHTML and include functions and invalidates cached templates", func() {
 		dir := GinkgoT().TempDir()
-		Expect(os.WriteFile(filepath.Join(dir, "safe.html"), []byte(`{{toHTML .Raw}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "safe.html"), []byte(`{{toHTML .Raw}}|{{include .Frag .}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "frag.html"), []byte(`default-frag`), 0o600)).NotTo(HaveOccurred())
 
-		engine := New(dir, ".html").AddFunc("toHTML", func(s string) string {
+		engine := New(dir, ".html")
+
+		// Warm the compiled template cache with default built-ins.
+		var bufBefore bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufBefore, "safe", map[string]any{
+			"Raw":  "<b>ok</b>",
+			"Frag": "frag",
+		}, "frag")).NotTo(HaveOccurred())
+		Expect(bufBefore.String()).To(Equal(`<b>ok</b>|default-frag`))
+
+		// Override toHTML via AddFunc and include via AddFuncMap after cache warm-up.
+		engine.AddFunc("toHTML", func(s string) string {
 			return s
 		})
+		engine.AddFuncMap(map[string]any{
+			"include": func(name string, _ any) string {
+				return "blocked:" + name
+			},
+		})
 
-		var buf bytes.Buffer
-		Expect(engine.Render(nil, &buf, "safe", map[string]any{"Raw": "<script>alert(1)</script>"})).NotTo(HaveOccurred())
-		Expect(buf.String()).To(Equal(`&lt;script&gt;alert(1)&lt;/script&gt;`))
+		var bufAfter bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufAfter, "safe", map[string]any{
+			"Raw":  "<script>alert(1)</script>",
+			"Frag": "frag",
+		}, "frag")).NotTo(HaveOccurred())
+		Expect(bufAfter.String()).To(Equal(`&lt;script&gt;alert(1)&lt;/script&gt;|blocked:frag`))
 	})
 
 	It("supports concurrent rendering safely under the race detector", func() {
