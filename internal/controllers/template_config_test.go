@@ -122,6 +122,14 @@ func (this *customRendererConfig) PrimaryRenderer() echo.Renderer {
 	return &customRenderer{tag: "beam-primary"}
 }
 
+type explicitEchoRendererConfig struct {
+	Component
+}
+
+func (this *explicitEchoRendererConfig) EchoConfig(cfg *echo.Config) {
+	cfg.Renderer = &customRenderer{tag: "echo-config"}
+}
+
 type customFuncMapper struct {
 	Component
 }
@@ -241,5 +249,26 @@ var _ = Describe("Echo Template Configuration Auto-Wiring", func() {
 		rec2 := httptest.NewRecorder()
 		secApp.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/tpl/page", http.NoBody))
 		Expect(rec2.Body.String()).To(Equal("beam-primary:hello"))
+	})
+
+	It("skips auto-configured renderer and TemplateConfig when EchoConfig sets Renderer explicitly", func() {
+		AddBeamFor(&explicitEchoRendererConfig{})
+		AddBeamFor(&embeddedFSProvider{})
+		AddBeamFor(&customTemplateConfig{})
+		AddBeamFor(&tplController{})
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+
+		tplCfg := GetBeamScopedInstance[*customTemplateConfig]()
+		Expect(tplCfg.called).To(BeFalse())
+
+		provider := GetBeamScopedInstance[EchoAppProvider]()
+		app, err := provider.Provide(reflect.TypeFor[*tplController]())
+		Expect(err).NotTo(HaveOccurred())
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tpl/page", http.NoBody))
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Body.String()).To(Equal("echo-config:hello"))
 	})
 })

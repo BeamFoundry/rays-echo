@@ -138,13 +138,15 @@ func (this *EchoAppServerConfig) Config(name string) echo.Config {
 
 	config.Validator = this.resolveValidator(name)
 
-	if r := this.resolveRenderer(name); r != nil {
-		config.Renderer = r
-	}
-
 	if apps, ok := this.configCustomizer[name]; ok {
 		for _, app := range apps {
 			app.EchoConfig(&config)
+		}
+	}
+
+	if config.Renderer == nil {
+		if r := this.resolveRenderer(name); r != nil {
+			config.Renderer = r
 		}
 	}
 
