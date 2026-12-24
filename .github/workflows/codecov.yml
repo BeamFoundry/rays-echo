@@ -16,12 +16,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Initialize workspace for multi-module tests
-        run: |
-          if [ ! -f go.work ]; then
-            go work init . ./pkg/middleware/extras/otel
-          fi
-
       - name: Run tests with 100% coverage enforcement
         run: make test
 
