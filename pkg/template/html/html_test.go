@@ -263,6 +263,8 @@ var _ = Describe("HTML Template", func() {
 		dir := GinkgoT().TempDir()
 		Expect(os.MkdirAll(filepath.Join(dir, "components"), 0o750)).NotTo(HaveOccurred())
 		Expect(os.WriteFile(filepath.Join(dir, "components", "cards.html"), []byte(`{{define "card"}}<div class="card">{{.Title}}</div>{{end}}{{define "slotted"}}<article>{{template "slot" .}}</article>{{end}}`), 0o600)).NotTo(HaveOccurred())
+		// A later whitespace/comment-only redefinition must not overwrite the existing "card" mapping.
+		Expect(os.WriteFile(filepath.Join(dir, "components", "z_empty_redef.html"), []byte(`{{define "card"}}   {{/* empty override */}}   {{end}}`), 0o600)).NotTo(HaveOccurred())
 		Expect(os.WriteFile(filepath.Join(dir, "layout_a.html"), []byte(`{{define "slot"}}A:{{.Title}}{{end}}`), 0o600)).NotTo(HaveOccurred())
 		Expect(os.WriteFile(filepath.Join(dir, "layout_b.html"), []byte(`{{define "slot"}}B:{{.Title}}{{end}}`), 0o600)).NotTo(HaveOccurred())
 		Expect(os.WriteFile(filepath.Join(dir, "page.html"), []byte(`<section>{{template "card" .}}</section>`), 0o600)).NotTo(HaveOccurred())
@@ -286,6 +288,19 @@ var _ = Describe("HTML Template", func() {
 		var bufPage bytes.Buffer
 		Expect(engine.RenderWithLayouts(nil, &bufPage, "page", map[string]any{"Title": "Nested"}, "card")).NotTo(HaveOccurred())
 		Expect(bufPage.String()).To(Equal(`<section><div class="card">Nested</div></section>`))
+	})
+
+	It("allows callers to override the built-in toHTML function", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "safe.html"), []byte(`{{toHTML .Raw}}`), 0o600)).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html").AddFunc("toHTML", func(s string) string {
+			return s
+		})
+
+		var buf bytes.Buffer
+		Expect(engine.Render(nil, &buf, "safe", map[string]any{"Raw": "<script>alert(1)</script>"})).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal(`&lt;script&gt;alert(1)&lt;/script&gt;`))
 	})
 
 	It("supports concurrent rendering safely under the race detector", func() {

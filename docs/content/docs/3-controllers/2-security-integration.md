@@ -13,7 +13,7 @@ When at least one `EchoController`, path-mapped `EchoPathFilter`, or `EchoServer
 
 1. `EchoAutoConfiguration` registers `DefaultSecurityEngine{}.New("rays.echo")`. Registering an `EchoController` alone activates the `SecurityEngine`, but does **not** initialize a security filter chain unless an `*HttpSecurity` Beam applies to that server.
 2. When `HasHttpSecurity` is true for a server, `DefaultEchoAppProvider` binds `TransactionManager` context (when present), forges `EchoSecurityAppHandler`, and invokes `SecurityFilterChain.Initialize("rays.echo.<server>", handler)`.
-3. `EchoSecurityAppHandler` configures `Session` (backed by `gorilla/sessions` with automatic `Response.Before` single-save) and `Csrf` (overriding `TokenLookup` to `"form:_csrf,header:X-Csrf-Token"`, propagating `"Csrf"` to Echo context and rendered views).
+3. `EchoSecurityAppHandler` configures `Session` (backed by `gorilla/sessions` with automatic `Response.Before` single-save) and `Csrf` (overriding `TokenLookup` to `"form:_csrf,header:X-Csrf-Token"` and storing `"Csrf"` in Echo's request context). `EchoSecurityHandler.RenderView` copies `"Csrf"` from context into `map[string]any` view data when absent; for ordinary controller `c.Render(...)` calls, the built-in HTML renderer propagates `"Csrf"` only when `"Csrf"` is listed in `contextKeys` and render data is `nil` or `map[string]any` (other types such as `map[string]string` or structs do not receive it).
 
 ## Security Filter Marker Behavior
 
@@ -32,5 +32,5 @@ Customize security-managed `Session` and `Csrf` via components implementing `Ses
 
 ## TLS / mTLS & Form Validation
 
-- Implement `certs.ServerTLSProvider` on an `EchoStartConfig` component to wire TLS into `echo.StartConfig.TLSConfig`. To customize TLS (for example, mTLS client-certificate verification), implement `certs.ServerTLSCustomizer` on the **same** component that returns a non-nil `ProvideServerTLS()` result — a customizer on a separate component is not applied.
+- Implement `certs.ServerTLSProvider` on an `EchoStartConfig` component to wire TLS into `echo.StartConfig.TLSConfig`. To customize TLS (for example, mTLS client-certificate verification), implement `certs.ServerTLSCustomizer` on the **same** `certs.ServerTLSProvider` component, and ensure it is the **first** provider to return a non-nil `*tls.Config` — an earlier provider returning a non-nil config wins and prevents subsequent providers or customizers from running.
 - `EchoSecurityHandler.BindBody` calls `c.Bind` followed by `c.Validate`, so `FormLoginFilter` automatically enforces struct validation and localized `rays/pkg/i18n.MessageSourceValidator` error messages.

@@ -26,6 +26,8 @@ type UpstreamProxy struct {
 	Proxy
 }
 
+var _, _ = any(&UpstreamProxy{}).(Stereotype)
+
 func (this *UpstreamProxy) ProxyBalancer() echomw.ProxyBalancer {
 	target, _ := url.Parse("http://127.0.0.1:9000")
 	return echomw.NewRoundRobinBalancer([]*echomw.ProxyTarget{{URL: target}})

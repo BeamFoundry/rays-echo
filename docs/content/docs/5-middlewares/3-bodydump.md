@@ -21,9 +21,11 @@ type AuditFilter struct {
 	BodyDump
 }
 
+var _, _ = any(&AuditFilter{}).(Stereotype)
+
 func (this *AuditFilter) BodyDumpHandler() echomw.BodyDumpHandler {
-	return func(c *echo.Context, reqBody, resBody []byte) {
-		// inspect or log reqBody / resBody
+	return func(c *echo.Context, reqBody, resBody []byte, err error) {
+		// inspect or log reqBody / resBody / err
 	}
 }
 ```

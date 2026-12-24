@@ -27,7 +27,7 @@ Embed `EchoController` (or `Controller` in single-framework applications) in a s
 
 Embed any `EchoHandler` (e.g. `RequestLogger`, `CORS`) or `EchoFilterHandler` (`Filter(http.Handler) http.Handler`, adapted via `echo.WrapMiddleware`) on the controller struct or method annotation struct. If a method embeds the same middleware type as its controller, the method instance overrides the controller instance for that route.
 
-Middlewares implementing `EchoPreTxHandler` (such as `Otel`) always run **before** `TransactionManager` context binding.
+Middlewares implementing `EchoPreTxHandler` (such as `Otel`) run before `TransactionManager` context binding at their registration scope. When `HttpSecurity` and `TransactionManager` are both active, the server installs a global transaction binding before `SecurityFilterChain` (and before controller-scoped middleware runs). Controller-scoped `EchoPreTxHandler` middlewares then re-bind `TransactionManager` with their enriched request context so controller, service, and repository work inherits the active trace span, while earlier security filter work does not receive the controller's span (embed `Otel` on a global `EchoPathFilter` if security work should also run inside the span).
 
 ## Controller-Level Error Handling (`EchoErrorHandler`)
 

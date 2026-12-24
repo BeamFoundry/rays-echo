@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"text/template/parse"
 
 	"github.com/labstack/echo/v5"
 
@@ -92,7 +93,10 @@ func newEngine(directory, extension string, fsys fs.FS) *Engine {
 	placeholder := func() string { return "" }
 	_ = placeholder()
 	engine.funcMap["include"] = placeholder
-	engine.funcMap["toHTML"] = placeholder
+	engine.funcMap["toHTML"] = func(s string) template.HTML {
+		//nolint:gosec // Server-side rendered template output
+		return template.HTML(s)
+	}
 	return engine
 }
 
@@ -208,6 +212,9 @@ func (e *Engine) loadLocked() error {
 
 				sources[name] = content
 				for _, defined := range fileTpl.Templates() {
+					if _, exists := defFiles[defined.Name()]; exists && isEmptyTemplate(defined) {
+						continue
+					}
 					defFiles[defined.Name()] = name
 				}
 
@@ -225,6 +232,10 @@ func (e *Engine) loadLocked() error {
 		e.templateMap = map[templateKey]*template.Template{}
 		e.loaded = true
 	})
+}
+
+func isEmptyTemplate(t *template.Template) bool {
+	return t.Tree == nil || parse.IsEmptyTree(t.Tree.Root)
 }
 
 func (e *Engine) resolveSourceLocked(target string) (fileName, content string) {
@@ -255,10 +266,6 @@ func (e *Engine) getTemplatesLocked(name string, layouts []string) (*template.Te
 				//nolint:gosec // Server-side rendered template output
 				tmpl = template.HTML(buf.String())
 			})
-		},
-		"toHTML": func(s string) template.HTML {
-			//nolint:gosec // Server-side rendered template output
-			return template.HTML(s)
 		},
 	})
 

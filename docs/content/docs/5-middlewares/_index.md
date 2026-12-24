@@ -37,6 +37,6 @@ func (this *ApiController) CorsConfig(cfg *echomw.CORSConfig) {
 - **Non-YAML Properties**: Every callback, store, skipper, or interface property has a dedicated interface on the parent struct, plus a `<Name>Config` interface to review/modify the full Echo config struct.
 - **Ordering**:
   - `EchoPreHandler` (`Rewrite`, `Redirect`, `AddTrailingSlash`, `RemoveTrailingSlash`, `MethodOverride`) runs via `app.Pre(...)` on global and path-scoped `EchoPathFilter`s.
-  - `EchoPreTxHandler` (`Otel`) runs before `TransactionManager` context binding.
+  - `EchoPreTxHandler` (`Otel`) runs before `TransactionManager` context binding at its registration scope: on a global `EchoPathFilter` it precedes the server's global transaction binding (and `SecurityFilterChain`), whereas on an `EchoController` it runs after security and re-binds `TransactionManager` for controller and repository work (earlier security work does not receive the controller's tracing span).
   - `EchoPostSecurityHandler` (`Proxy`, `Static`) runs **after** `SecurityFilterChain` so authorization executes before terminal handlers can answer or forward requests.
   - `PreAuthenticationFilter` (`BasicAuth`, `KeyAuth`) and `PostAuthorisationFilter` (`Session`, `Csrf`) are skipped automatically when `rays-web-security` `HttpSecurity` is active on the server.

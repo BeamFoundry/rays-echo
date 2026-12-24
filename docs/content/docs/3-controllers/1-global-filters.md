@@ -15,7 +15,7 @@ Omit `RequestMapping` to register middlewares globally on the target `*echo.Echo
 
 - Middlewares implementing `EchoPreHandler` (`Rewrite`, `Redirect`, `AddTrailingSlash`, `RemoveTrailingSlash`, `MethodOverride`) are registered via `app.Pre(...)` before routing (supported on both global and path-scoped `EchoPathFilter`s).
 - Middlewares implementing `EchoPostSecurityHandler` (`Static`, `Proxy`) are registered via `app.Use(...)` **after** `SecurityFilterChain`.
-- All other `EchoHandler` and `EchoFilterHandler` middlewares are registered via `app.Use(...)` **before** `SecurityFilterChain`.
+- All other `EchoHandler` and `EchoFilterHandler` middlewares are registered via `app.Use(...)` **before** `SecurityFilterChain` — **except** security-marker middlewares (`BasicAuth`, `KeyAuth`, `Session`, and `Csrf`), which `DefaultEchoAppProvider` removes when `HttpSecurity` is active on that server so they do not conflict with the security chain. For example, a permit-all `HttpSecurity` chain will return `200` without enforcing an embedded `BasicAuth` filter. See [Security Integration](/rays-echo/docs/3-controllers/2-security-integration/) for details.
 
 ```go
 type GlobalFilter struct {

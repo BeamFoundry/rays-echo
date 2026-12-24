@@ -25,6 +25,8 @@ type ProtectedAPI struct {
 	KeyAuth
 }
 
+var _, _ = any(&ProtectedAPI{}).(Stereotype)
+
 func (this *ProtectedAPI) KeyAuthValidator() echomw.KeyAuthValidator {
 	return func(c *echo.Context, key string, source echomw.ExtractorSource) (bool, error) {
 		return key == "expected-api-key", nil
