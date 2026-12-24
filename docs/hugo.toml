@@ -1,5 +1,5 @@
 baseURL = 'https://rays.bfdy.dev/rays-echo/'
-languageCode = 'en-us'
+locale = 'en-us'
 title = 'BeamFoundry Rays Echo'
 theme = 'github.com/alex-shpak/hugo-book'
 

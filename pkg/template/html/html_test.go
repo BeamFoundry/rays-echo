@@ -259,6 +259,35 @@ var _ = Describe("HTML Template", func() {
 		Expect(bufSplit.String()).To(Equal("from-b"))
 	})
 
+	It("renders named {{define}} templates directly and as layouts while preserving layout order", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.MkdirAll(filepath.Join(dir, "components"), 0o750)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "components", "cards.html"), []byte(`{{define "card"}}<div class="card">{{.Title}}</div>{{end}}{{define "slotted"}}<article>{{template "slot" .}}</article>{{end}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "layout_a.html"), []byte(`{{define "slot"}}A:{{.Title}}{{end}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "layout_b.html"), []byte(`{{define "slot"}}B:{{.Title}}{{end}}`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "page.html"), []byte(`<section>{{template "card" .}}</section>`), 0o600)).NotTo(HaveOccurred())
+
+		engine := New(dir, ".html")
+
+		// Direct render of a named {{define "card"}} block inside components/cards.html.
+		var bufCard bytes.Buffer
+		Expect(engine.Render(nil, &bufCard, "card", map[string]any{"Title": "Hello"})).NotTo(HaveOccurred())
+		Expect(bufCard.String()).To(Equal(`<div class="card">Hello</div>`))
+
+		// Named {{define}} rendered with layouts in both orders.
+		var bufAB, bufBA bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufAB, "slotted", map[string]any{"Title": "Hi"}, "layout_a", "layout_b")).NotTo(HaveOccurred())
+		Expect(bufAB.String()).To(Equal(`<article>B:Hi</article>`))
+
+		Expect(engine.RenderWithLayouts(nil, &bufBA, "slotted", map[string]any{"Title": "Hi"}, "layout_b", "layout_a")).NotTo(HaveOccurred())
+		Expect(bufBA.String()).To(Equal(`<article>A:Hi</article>`))
+
+		// Named {{define "card"}} passed as a layout/partial for a file view.
+		var bufPage bytes.Buffer
+		Expect(engine.RenderWithLayouts(nil, &bufPage, "page", map[string]any{"Title": "Nested"}, "card")).NotTo(HaveOccurred())
+		Expect(bufPage.String()).To(Equal(`<section><div class="card">Nested</div></section>`))
+	})
+
 	It("supports concurrent rendering safely under the race detector", func() {
 		engine := New("./views", ".html").SetDefaultLayouts("layouts/main", "partials/header", "partials/footer")
 		engine.AddFunc("isAdmin", func(user string) bool { return user == admin })

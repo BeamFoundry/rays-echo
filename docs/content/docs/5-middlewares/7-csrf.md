@@ -7,7 +7,9 @@ weight: 7
 
 Cross-Site Request Forgery protection middleware wrapping Echo v5's `CSRFWithConfig`.
 
-> **Security Integration:** Implements `PostAuthorisationFilter`. Automatically skipped when embedded alongside `rays-web-security` `HttpSecurity` and managed by `EchoSecurityAppHandler` (customize via `CsrfSecurityConfig`).
+> **Security Integration:** Implements `PostAuthorisationFilter`. Automatically skipped when embedded alongside `rays-web-security` `HttpSecurity` and managed by `EchoSecurityAppHandler`.
+>
+> When `HttpSecurity` manages CSRF, `EchoSecurityAppHandler` overrides the YAML `tokenLookup` value with `"form:_csrf,header:X-Csrf-Token"`, so custom `tokenLookup` headers set only in YAML are not accepted. Implement `CsrfSecurityConfig` to customize `TokenLookup` (or any other CSRF setting) in security-managed mode.
 
 ## Customization Interfaces
 

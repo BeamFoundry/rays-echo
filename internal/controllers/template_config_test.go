@@ -132,11 +132,21 @@ func (this *customFuncMapper) FuncMap() htmltpl.FuncMap {
 	}
 }
 
+type secondFuncMapper struct {
+	Component
+}
+
+func (this *secondFuncMapper) FuncMap() htmltpl.FuncMap {
+	return htmltpl.FuncMap{
+		"wrap": func(s string) string { return "[" + s + "]" },
+	}
+}
+
 var _ = Describe("Echo Template Configuration Auto-Wiring", func() {
 	It("auto-configures HTML engine from YAML directory settings", func() {
 		dir := GinkgoT().TempDir()
 		Expect(os.WriteFile(filepath.Join(dir, "layout.html"), []byte(`<main>[[block "body" .]][[end]]</main>`), 0o600)).NotTo(HaveOccurred())
-		Expect(os.WriteFile(filepath.Join(dir, "hello.html"), []byte(`[[define "body"]][[greet .Name]]|[[.Csrf]][[end]][[template "layout" .]]`), 0o600)).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(dir, "hello.html"), []byte(`[[define "body"]][[wrap (greet .Name)]]|[[.Csrf]][[end]][[template "layout" .]]`), 0o600)).NotTo(HaveOccurred())
 
 		Expect(GetContainer().LoadConfigAt(map[string]any{
 			"servers": map[string]any{
@@ -166,6 +176,7 @@ var _ = Describe("Echo Template Configuration Auto-Wiring", func() {
 		AddBeamFor(&tplController{})
 		AddBeamFor(&secondaryTplController{})
 		AddBeamFor(&customFuncMapper{})
+		AddBeamFor(&secondFuncMapper{})
 		GetContainer().EnableScanning()
 		Expect(GetContainer().Initialize()).To(Succeed())
 
@@ -176,7 +187,7 @@ var _ = Describe("Echo Template Configuration Auto-Wiring", func() {
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tpl/page", http.NoBody))
 		Expect(rec.Code).To(Equal(http.StatusOK))
-		Expect(rec.Body.String()).To(Equal(`<main>Hi Echo|csrf-xyz</main>`))
+		Expect(rec.Body.String()).To(Equal(`<main>[Hi Echo]|csrf-xyz</main>`))
 
 		// Secondary server defaults empty directory/extension cleanly.
 		secApp, err := provider.Provide(reflect.TypeFor[*secondaryTplController]())

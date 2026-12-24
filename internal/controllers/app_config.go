@@ -247,12 +247,11 @@ func (this *EchoAppServerConfig) resolveRenderer(name string) echo.Renderer {
 
 	if len(this.funcMappers) > 0 {
 		fnMap := TemplateFunctionMap{}.New()
-		err := Try(func() {
-			for _, mapper := range this.funcMappers {
+		for _, mapper := range this.funcMappers {
+			Try(func() {
 				RaiseNilErr(fnMap.Load(mapper.FuncMap()))
-			}
-		})
-		err.LogError()
+			}).LogError()
+		}
 		engine.AddFuncMap(fnMap.FuncMap())
 	}
 

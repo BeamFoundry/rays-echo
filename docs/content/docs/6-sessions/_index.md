@@ -31,4 +31,4 @@ rays:
 
 ## Writing Custom Third-Party Drivers
 
-Implement `core.SessionStoreEngine` (`Store(instance string) sessions.Store`) and register it via a `Configuration` Beam annotated with `Qualifier` (`Name:"<driver>"`), plus an optional default `sessions.Store` method guarded by `ConditionalOnProperty` (`Name:"rays.echo.sessions.primary" HavingValue:"<driver>"`).
+Implement `core.SessionStoreEngine` (`Store(instance string) (sessions.Store, Error)`) and register it via a `Configuration` Beam annotated with `Qualifier` (`Name:"<driver>"`), plus an optional default `sessions.Store` method guarded by `ConditionalOnProperty` (`Name:"rays.echo.sessions.primary" HavingValue:"<driver>"`).

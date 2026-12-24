@@ -52,7 +52,8 @@ func (this templateKey) New(name string, layouts []string) templateKey {
 type Engine struct {
 	fsys           fs.FS
 	funcMap        template.FuncMap
-	templates      *template.Template
+	sources        map[string]string
+	defFiles       map[string]string
 	templateMap    map[templateKey]*template.Template
 	directory      string
 	extension      string
@@ -168,42 +169,6 @@ func (e *Engine) sourceFS() fs.FS {
 	return os.DirFS(e.directory)
 }
 
-func (e *Engine) parseTemplate(templates *template.Template, render string) error {
-	fsys := e.sourceFS()
-	walkFn := func(filePath string, d fs.DirEntry, walkErr error) error {
-		return Try(func() {
-			RaiseErr(walkErr)
-
-			if d.IsDir() {
-				return
-			}
-
-			if len(e.extension) >= len(filePath) || !strings.HasSuffix(filePath, e.extension) {
-				return
-			}
-
-			name := strings.TrimSuffix(path.Clean(filePath), e.extension)
-
-			if render != "" && render != name {
-				return
-			}
-
-			buf := RaiseVal(fs.ReadFile(fsys, filePath))
-			RaiseVal(templates.New(name).Parse(string(buf)))
-
-			var logErr Error = NewError("Debug", "views: parsed template: "+name)
-			if !e.verbose {
-				logErr = &NilError{}
-			}
-			logErr.Log(slog.LevelInfo)
-		})
-	}
-
-	return Try(func() {
-		RaiseErr(fs.WalkDir(fsys, ".", walkFn))
-	})
-}
-
 // Load parses all templates matching the configured extension into the engine.
 // When Reload is false, subsequent calls after a successful Load are no-ops.
 func (e *Engine) Load() error {
@@ -218,20 +183,59 @@ func (e *Engine) loadLocked() error {
 	}
 
 	return Try(func() {
-		templates := template.New(e.directory)
-		templates.Delims(e.left, e.right)
-		templates.Funcs(e.funcMap)
-		RaiseErr(e.parseTemplate(templates, ""))
-		e.templates = templates
+		sources := map[string]string{}
+		defFiles := map[string]string{}
+
+		fsys := e.sourceFS()
+		walkFn := func(filePath string, d fs.DirEntry, walkErr error) error {
+			return Try(func() {
+				RaiseErr(walkErr)
+
+				if d.IsDir() {
+					return
+				}
+
+				if len(e.extension) >= len(filePath) || !strings.HasSuffix(filePath, e.extension) {
+					return
+				}
+
+				name := strings.TrimSuffix(path.Clean(filePath), e.extension)
+				buf := RaiseVal(fs.ReadFile(fsys, filePath))
+				content := string(buf)
+
+				fileTpl := template.New(name).Delims(e.left, e.right).Funcs(e.funcMap)
+				RaiseVal(fileTpl.Parse(content))
+
+				sources[name] = content
+				for _, defined := range fileTpl.Templates() {
+					defFiles[defined.Name()] = name
+				}
+
+				var logErr Error = NewError("Debug", "views: parsed template: "+name)
+				if !e.verbose {
+					logErr = &NilError{}
+				}
+				logErr.Log(slog.LevelInfo)
+			})
+		}
+
+		RaiseErr(fs.WalkDir(fsys, ".", walkFn))
+		e.sources = sources
+		e.defFiles = defFiles
 		e.templateMap = map[templateKey]*template.Template{}
 		e.loaded = true
 	})
 }
 
-func (e *Engine) getTemplates(name string, layouts []string) (*template.Template, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *Engine) resolveSourceLocked(target string) (fileName, content string) {
+	if content, ok := e.sources[target]; ok {
+		return target, content
+	}
+	fileName = e.defFiles[target]
+	return fileName, e.sources[fileName]
+}
 
+func (e *Engine) getTemplatesLocked(name string, layouts []string) (*template.Template, error) {
 	index := templateKey{}.New(name, layouts)
 	if !e.reload {
 		if t, ok := e.templateMap[index]; ok {
@@ -260,9 +264,11 @@ func (e *Engine) getTemplates(name string, layouts []string) (*template.Template
 
 	return templates, Try(func() {
 		for _, l := range layouts {
-			RaiseErr(e.parseTemplate(templates, l))
+			fileName, content := e.resolveSourceLocked(l)
+			RaiseVal(templates.New(fileName).Parse(content))
 		}
-		RaiseErr(e.parseTemplate(templates, name))
+		fileName, content := e.resolveSourceLocked(name)
+		RaiseVal(templates.New(fileName).Parse(content))
 		e.templateMap[index] = templates
 	})
 }
@@ -323,17 +329,14 @@ func (e *Engine) RenderWithLayouts(c *echo.Context, w io.Writer, name string, da
 	return Try(func() {
 		e.mu.Lock()
 		if !e.loaded || e.reload {
-			err := e.loadLocked()
-			e.mu.Unlock()
-			RaiseErr(err)
-		} else {
-			e.mu.Unlock()
+			if err := e.loadLocked(); err != nil {
+				e.mu.Unlock()
+				RaiseErr(err)
+			}
 		}
 
-		e.mu.RLock()
-		tmpl := e.templates.Lookup(name)
-		e.mu.RUnlock()
-		if tmpl == nil {
+		if _, ok := e.defFiles[name]; !ok {
+			e.mu.Unlock()
 			RaiseErr(fmt.Errorf("render: template %s does not exist", name))
 		}
 
@@ -342,16 +345,17 @@ func (e *Engine) RenderWithLayouts(c *echo.Context, w io.Writer, name string, da
 			if layName == "" {
 				break
 			}
-			e.mu.RLock()
-			lay := e.templates.Lookup(layName)
-			e.mu.RUnlock()
-			if lay == nil {
+			if _, ok := e.defFiles[layName]; !ok {
+				e.mu.Unlock()
 				RaiseErr(fmt.Errorf("render: layout %s does not exist", layName))
 			}
 			layouts = append(layouts, layName)
 		}
 
-		templates := RaiseVal(e.getTemplates(name, layouts))
+		templates, err := e.getTemplatesLocked(name, layouts)
+		e.mu.Unlock()
+		RaiseErr(err)
+
 		binding := e.mergeContextData(c, data)
 		RaiseErr(templates.Lookup(name).Execute(w, binding))
 	})

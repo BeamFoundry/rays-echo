@@ -5,14 +5,17 @@ weight: 1
 
 # Global & Path Filters (`EchoPathFilter`)
 
-`EchoPathFilter` is a `Component` stereotype for attaching middlewares globally or to a URL path prefix before controllers and security chains run.
+`EchoPathFilter` is a `Component` stereotype for attaching middlewares globally or to a URL path prefix.
+
+Ordinary `EchoPathFilter` middlewares run **before** `SecurityFilterChain` and controllers. Terminal middlewares that implement `EchoPostSecurityHandler` (`Static` and `Proxy`) are registered **after** `SecurityFilterChain`, so security rules may reject unauthorized requests before either post-security handler runs.
 
 ## Global Filters (`app.Use` & `app.Pre`)
 
 Omit `RequestMapping` to register middlewares globally on the target `*echo.Echo`:
 
-- Middlewares implementing `EchoPreHandler` (`Rewrite`, `Redirect`, `AddTrailingSlash`, `RemoveTrailingSlash`, `MethodOverride`) are registered via `app.Pre(...)` before routing.
-- All other `EchoHandler` and `EchoFilterHandler` middlewares are registered via `app.Use(...)`.
+- Middlewares implementing `EchoPreHandler` (`Rewrite`, `Redirect`, `AddTrailingSlash`, `RemoveTrailingSlash`, `MethodOverride`) are registered via `app.Pre(...)` before routing (supported on both global and path-scoped `EchoPathFilter`s).
+- Middlewares implementing `EchoPostSecurityHandler` (`Static`, `Proxy`) are registered via `app.Use(...)` **after** `SecurityFilterChain`.
+- All other `EchoHandler` and `EchoFilterHandler` middlewares are registered via `app.Use(...)` **before** `SecurityFilterChain`.
 
 ```go
 type GlobalFilter struct {

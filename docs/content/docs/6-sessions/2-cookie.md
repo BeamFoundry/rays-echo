@@ -11,6 +11,8 @@ Wraps `github.com/gorilla/sessions.NewCookieStore` for signed and optionally enc
 >
 > When isolating multiple servers with named instances (such as `cookie:admin`), define distinct `keyPairs` (and/or distinct `cookieName` values) under `rays.echo.sessions.cookie.<name>` — unconfigured named instances inherit `primary`'s `keyPairs`.
 
+> **Required key:** Before selecting the `cookie` driver, configure at least one secret authentication key in `keyPairs` (for example via YAML/environment substitution or `CookieStoreConfigOverride`). Leaving `keyPairs` empty creates no Gorilla codecs and causes session saving to fail.
+
 ## Default YAML Configuration
 
 ```yaml
@@ -20,7 +22,9 @@ rays:
       primary: cookie
       cookie:
         primary:
-          keyPairs: [] # alternating authentication key and optional 16/24/32-byte encryption key
+          # Required: supply at least one secret authentication key (plus optional 16/24/32-byte encryption key)
+          keyPairs:
+            - "${SESSION_AUTH_KEY}"
           path: "/"
           domain: ""
           maxAge: 1800

@@ -5,7 +5,9 @@ weight: 21
 
 # Session
 
-Gorilla `sessions.Store`-backed session middleware (`pkg/middleware/session.go`) supporting automatic `Response.Before` single-save via `MarkSessionDirty(c)`.
+Gorilla `sessions.Store`-backed session middleware (`pkg/middleware/session.go`) supporting automatic `Response.Before` single-save of the configured default session via `MarkSessionDirty(c)`.
+
+> **Default vs. named sessions:** `MarkSessionDirty(c)` automatically persists **only** the middleware's configured default session (retrieved via `SessionFromContext(c)`). When modifying a separate named session obtained with `GetSession("cart", c)`, callers must explicitly save it via `sess.Save(c.Request(), c.Response())`.
 
 > **Security Integration:** Implements `PostAuthorisationFilter`. Automatically skipped when embedded alongside `rays-web-security` `HttpSecurity` and managed by `EchoSecurityAppHandler` (customize via `SessionSecurityConfig`).
 

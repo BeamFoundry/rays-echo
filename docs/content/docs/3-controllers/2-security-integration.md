@@ -11,9 +11,9 @@ weight: 2
 
 When at least one `EchoController`, path-mapped `EchoPathFilter`, or `EchoServer`-annotated `*HttpSecurity` is registered:
 
-1. `EchoAutoConfiguration` registers `DefaultSecurityEngine{}.New("rays.echo")`.
-2. `DefaultEchoAppProvider` binds `TransactionManager` context (when present), forges `EchoSecurityAppHandler`, and invokes `SecurityFilterChain.Initialize("rays.echo.<server>", handler)`.
-3. `EchoSecurityAppHandler` configures `Session` (backed by `gorilla/sessions` with automatic `Response.Before` single-save) and `Csrf` (default `TokenLookup: "form:_csrf,header:X-Csrf-Token"`, propagating `"Csrf"` to Echo context and rendered views).
+1. `EchoAutoConfiguration` registers `DefaultSecurityEngine{}.New("rays.echo")`. Registering an `EchoController` alone activates the `SecurityEngine`, but does **not** initialize a security filter chain unless an `*HttpSecurity` Beam applies to that server.
+2. When `HasHttpSecurity` is true for a server, `DefaultEchoAppProvider` binds `TransactionManager` context (when present), forges `EchoSecurityAppHandler`, and invokes `SecurityFilterChain.Initialize("rays.echo.<server>", handler)`.
+3. `EchoSecurityAppHandler` configures `Session` (backed by `gorilla/sessions` with automatic `Response.Before` single-save) and `Csrf` (overriding `TokenLookup` to `"form:_csrf,header:X-Csrf-Token"`, propagating `"Csrf"` to Echo context and rendered views).
 
 ## Security Filter Marker Behavior
 
@@ -28,9 +28,9 @@ Customize security-managed `Session` and `Csrf` via components implementing `Ses
 
 - **Single-framework app**: Unannotated `Controller` and unannotated `*HttpSecurity` work without extra annotations.
 - **Multi-framework app**: Embed `EchoController` / `FiberController` and annotate `*HttpSecurity` Beams with `EchoServer` / `FiberServer`. Each framework namespaces its parent `"Server"` attribute (`"rays.echo.<name>"` vs `"rays.fiber.<name>"`).
-- **Profile-gated frameworks**: If Echo controllers are gated behind `ConditionalOnProfile` and inactive, `EchoAutoConfiguration` does not register a `SecurityEngine` and starts no Echo servers.
+- **Profile-gated frameworks**: Gating Echo controllers alone behind `ConditionalOnProfile` does not suppress the Echo stack if a path-mapped `EchoPathFilter` or an `EchoServer`-annotated `*HttpSecurity` remains active. Gate those components with `ConditionalOnProfile` as well so `EchoAutoConfiguration` does not register a `SecurityEngine` and no Echo servers start.
 
 ## TLS / mTLS & Form Validation
 
-- Implement `certs.ServerTLSProvider` and/or `certs.ServerTLSCustomizer` on an `EchoStartConfig` component to wire TLS/mTLS into `echo.StartConfig.TLSConfig`.
+- Implement `certs.ServerTLSProvider` on an `EchoStartConfig` component to wire TLS into `echo.StartConfig.TLSConfig`. To customize TLS (for example, mTLS client-certificate verification), implement `certs.ServerTLSCustomizer` on the **same** component that returns a non-nil `ProvideServerTLS()` result — a customizer on a separate component is not applied.
 - `EchoSecurityHandler.BindBody` calls `c.Bind` followed by `c.Validate`, so `FormLoginFilter` automatically enforces struct validation and localized `rays/pkg/i18n.MessageSourceValidator` error messages.

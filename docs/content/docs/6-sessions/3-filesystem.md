@@ -9,6 +9,8 @@ Wraps `github.com/gorilla/sessions.NewFilesystemStore` to persist session payloa
 
 > **Multi-server note:** Unconfigured named instances (such as `filesystem:admin`) inherit `primary`'s `path` directory and `keyPairs`. Configure a distinct `path` and `keyPairs` (and/or distinct `cookieName` values) under `rays.echo.sessions.filesystem.<name>` when isolating authentication realms across servers.
 
+> **Required key & `maxAge`:** Before selecting the `filesystem` driver, configure at least one secret authentication key in `keyPairs` (via YAML/environment substitution or `FilesystemStoreConfigOverride`). Leaving `keyPairs` empty creates no Gorilla codecs and causes session saving to fail. `maxAge` must also be positive (`> 0`), because Gorilla treats nonpositive `MaxAge` values on `FilesystemStore` as session deletion.
+
 ## Default YAML Configuration
 
 ```yaml
@@ -20,7 +22,9 @@ rays:
         primary:
           path: "" # empty uses os.TempDir()
           maxLength: 4096
-          keyPairs: []
+          # Required: supply at least one secret authentication key (plus optional 16/24/32-byte encryption key)
+          keyPairs:
+            - "${SESSION_AUTH_KEY}"
           cookiePath: "/"
           domain: ""
           maxAge: 1800
@@ -42,5 +46,6 @@ var _, _ = any(&CustomFilesystemSession{}).(Stereotype)
 func (this *CustomFilesystemSession) FilesystemStoreConfigOverride(instance string, cfg *gorilla.FilesystemStoreConfig) {
 	cfg.Path = "/var/tmp/sessions"
 	cfg.MaxLength = 8192
+	cfg.KeyPairs = [][]byte{[]byte("32-byte-auth-key-0123456789abcde")}
 }
 ```
