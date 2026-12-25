@@ -23,7 +23,7 @@ This guide summarizes the architecture, conventions, APIs, testing rules, and `M
   ```
 - **Encapsulation**: Keep injected fields (`@:"Inject"`) and `ConfigurationProperties` fields unexported.
 - **Autoconfig YAML Files (`internal/autoconfig/config/`)**: Default YAML files (`echo.yaml`, `echoMiddleware.yaml`, `echoSessions.yaml`) follow Rays' lowercase-leading, no-hyphen filename convention and are embedded via `rays.ApplicationContext().AddDefaultConfigFS(configFS)` in `internal/autoconfig/autoconfig.go`.
-- **Workspace Development (`go.work`)**: Do **not** add `replace` directives to `go.mod`. Local sibling repos (`rays`, `rays-web-security`, `rays-echo`, `rays-echo/pkg/middleware/extras/otel`, `rays-fiber`, etc.) resolve through the parent `go.work` file.
+- **Workspace Development (`go.work`)**: Do **not** add `replace` directives for external or sibling repositories to `go.mod` — local sibling repos (`rays`, `rays-web-security`, `rays-fiber`, etc.) resolve through the parent `go.work` file. **Exception**: in-repo submodules (such as `pkg/middleware/extras/otel/go.mod`) intentionally use a relative parent `replace` (`replace github.com/BeamFoundry/rays-echo => ../../../..`, paired with a scoped `gomoddirectives` exclusion in `.golangci.yml`) so standalone `GOWORK=off` checks and CI always evaluate submodules against the local parent module.
 
 ---
 
